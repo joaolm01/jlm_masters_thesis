@@ -1,0 +1,291 @@
+custom_colors <- brewer.pal(name = "Set3", n = 12)
+
+dir <- "~/Documents/Universidade/MGMB/Tese/Analysis/Data/Bevacizumab/bad_quality/s041-s042-human/raw_count_tables/poisson_corrected"
+setwd(dir)
+
+folder_names <- dir() # get all the folder_names
+sample_names_human <- paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_human", sep="") #create the names of the samples
+barcodes_well_nr <- read.table("~/Documents/Universidade/MGMB/Tese/Analysis/Data/position_of_cells_on_plate.tsv", header=T) # get the matrix with wellID for each barcode
+rownames(barcodes_well_nr) <- barcodes_well_nr$Sequence
+
+for(i in 1:length(folder_names)){
+  expression_matrix <- ReadMtx(mtx = paste(folder_names[i],"/matrix.mtx", sep=""), features = paste(folder_names[i],"/features.tsv", sep=""),cells = paste(folder_names[i],"/barcodes.tsv", sep=""))
+  ercc_genes <- grep("^ERCC-", rownames(expression_matrix), value = TRUE)
+  expression_matrix <- expression_matrix[-(which(rownames(expression_matrix) %in% ercc_genes)),]
+  seurat_object <- CreateSeuratObject(counts = expression_matrix, project=sample_names_human[i])
+  seurat_object <- AddMetaData(seurat_object, barcodes_well_nr[colnames(seurat_object), c("Number", "wellID")], col.name = c("Well_Numb", "Well_ID"))
+  assign(sample_names_human[i], seurat_object)
+}
+
+h_data <- merge(get(sample_names_human[1]), y = mget(sample_names_human[-1]), add.cell.ids = sample_names_human, project = "Human_scRNAseq")
+h_data <- subset(h_data, !(Well_ID %in% c("O21", "O22", "O23", "O24", "P21", "P22", "P23", "P24")))
+
+
+h_data$percent.mt <- PercentageFeatureSet(h_data, pattern = "^MT-")
+h_data$percent.ribo <- PercentageFeatureSet(h_data, pattern = "^RP[SL]")
+h_data$percent.hb <- PercentageFeatureSet(h_data, pattern = "^HB[^(P|E|S)]")
+h_data$novelty <- log10(h_data$nFeature_RNA) / log10(h_data$nCount_RNA)
+
+mt_threshold = 20
+nFeature_threshold = 300
+nCount_min = 500
+novelty_threshold = 0.80
+samples <- SplitObject(h_data, split.by = "orig.ident")
+filtered_samples <- list()
+nCount_max_values <- numeric(length(samples))  # Pre-allocate a numeric vector
+
+# If your samples list has names, capture them
+sample_names <- names(samples)
+
+setwd("~/Desktop/OC")
+for (i in seq_along(samples)) {
+  current_sample <- samples[[i]]
+  
+  # Add QC metrics to metadata
+  nCount_max <- quantile(current_sample$nCount_RNA, 0.99)
+  
+  # Save nCount_max with the sample's name
+  nCount_max_values[i] <- nCount_max
+  
+  # Generate and save QC summary
+  qc_summary <- create_qc_summary(
+    seurat_obj = current_sample,
+    mt_threshold = mt_threshold,
+    nFeature_threshold = nFeature_threshold,
+    nCount_min = nCount_min,
+    nCount_max = nCount_max,
+    novelty_threshold = novelty_threshold
+  )
+  write_xlsx(qc_summary, paste0("qc_summary_", sample_names[i], ".xlsx"))
+  
+  # Subset based on QC thresholds
+  filtered_sample <- subset(
+    x = current_sample,
+    subset = (nCount_RNA > nCount_min) & 
+      (nCount_RNA < nCount_max) &
+      (nFeature_RNA > nFeature_threshold) & 
+      (novelty > novelty_threshold) & 
+      (percent.mt < mt_threshold)
+  )
+  
+  # Add filtered sample to the list with the original name
+  filtered_samples[[sample_names[i]]] <- filtered_sample
+}
+
+# Name the nCount_max_values vector
+names(nCount_max_values) <- sample_names
+print(nCount_max_values)
+# nCount_max_values
+# s041_human s042_human 
+#   2994.773   6040.728 
+
+
+filtered_data <- merge(filtered_samples[[1]], y = filtered_samples[-1])
+
+h_data$status <- "Before QC"
+filtered_data$status <- "After QC"
+qc_data <- merge(h_data, y = filtered_data, add.cell.ids = c("Before", "After"))
+
+qc_data@meta.data$status <- factor(qc_data@meta.data$status, 
+                                   levels = c("Before QC", "After QC"))
+OC_qc_data <- qc_data
+OC_h_data <- h_data
+OC_filtered_data <- filtered_data
+violinplot_OC <- QC_vlnplots_zf(OC_qc_data, 
+                     mt_threshold = mt_threshold,           
+                     nFeature_threshold = nFeature_threshold,     
+                     nCount_min = nCount_min,             
+                     nCount_max = NULL,            
+                     novelty_threshold = novelty_threshold,
+                     custom_colors = custom_colors[c(-1,-2,-3)])
+# --- Data loading ------------------------------------------------------------
+
+## Human alignments
+
+dir <- "~/Documents/Universidade/MGMB/Tese/Analysis/Data/Bevacizumab/bad_quality/s035-s040-human/raw_count_tables/poisson_corrected"
+setwd(dir)
+
+folder_names <- dir() # get all the folder_names
+sample_names_human <- paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_human", sep="") #create the names of the samples
+barcodes_well_nr <- read.table("~/Documents/Universidade/MGMB/Tese/Analysis/Data/position_of_cells_on_plate.tsv", header=T) # get the matrix with wellID for each barcode
+rownames(barcodes_well_nr) <- barcodes_well_nr$Sequence
+
+for(i in 1:length(folder_names)){
+  expression_matrix <- ReadMtx(mtx = paste(folder_names[i],"/matrix.mtx", sep=""), features = paste(folder_names[i],"/features.tsv", sep=""),cells = paste(folder_names[i],"/barcodes.tsv", sep=""))
+  ercc_genes <- grep("^ERCC-", rownames(expression_matrix), value = TRUE)
+  expression_matrix <- expression_matrix[-(which(rownames(expression_matrix) %in% ercc_genes)),]
+  seurat_object <- CreateSeuratObject(counts = expression_matrix, project=sample_names_human[i])
+  seurat_object <- AddMetaData(seurat_object, barcodes_well_nr[colnames(seurat_object), c("Number", "wellID")], col.name = c("Well_Numb", "Well_ID"))
+  assign(sample_names_human[i], seurat_object)
+}
+
+
+## Zebrafish alignments
+dir <- "~/Documents/Universidade/MGMB/Tese/Analysis/Data/Bevacizumab/bad_quality/s035-s040-zebrafish/raw_count_tables/poisson_corrected"
+setwd(dir)
+
+folder_names <- dir() # get all the folder_names
+sample_names_zebrafish <- paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_zebrafish", sep="") #create the names of the samples
+
+for(i in 1:length(folder_names)){
+  expression_matrix <- ReadMtx(mtx = paste(folder_names[i],"/matrix.mtx", sep=""), features = paste(folder_names[i],"/features.tsv", sep=""),cells = paste(folder_names[i],"/barcodes.tsv", sep=""))
+  ercc_genes <- grep("^ERCC-", rownames(expression_matrix), value = TRUE)
+  expression_matrix <- expression_matrix[-(which(rownames(expression_matrix) %in% ercc_genes)),]
+  seurat_object <- CreateSeuratObject(counts = expression_matrix, project=sample_names_zebrafish[i])
+  seurat_object <- AddMetaData(seurat_object, barcodes_well_nr[colnames(seurat_object), c("Number", "wellID")], col.name = c("Well_Numb", "Well_ID"))
+  assign(sample_names_zebrafish[i], seurat_object)
+}
+## Check cell identity
+
+data_per_plate <- cbind(paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_human", sep=""),paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_zebrafish", sep=""))
+
+for(i in 1:nrow(data_per_plate)){
+  print(data_per_plate[i,])
+  cur_humanData <- get(data_per_plate[i,1])
+  cur_zebrafishData <- get(data_per_plate[i,2])
+  cur_cellID <- assign_cell_ident(cur_humanData, cur_zebrafishData)
+  print(table(cur_cellID$cell_ident))
+  cur_humanData <- AddMetaData(cur_humanData, cur_cellID$cell_ident, col.name = "Cell_ID")   #create a column in metadata with the corresponding cell identity
+  cur_zebrafishData <- AddMetaData(cur_zebrafishData, cur_cellID$cell_ident, col.name = "Cell_ID")   #create a column in metadata with the corresponding cell identity
+  # add if and for zero cells create empty object
+  if(any(cur_cellID$cell_ident == "human")){
+    cur_humanData <- subset(cur_humanData, subset = Cell_ID == "human") 
+  }
+  if(any(cur_cellID$cell_ident == "zebrafish")){
+    cur_zebrafishData <- subset(cur_zebrafishData, subset = Cell_ID == "zebrafish")
+  }
+  if(all(cur_cellID$cell_ident == "human")){
+    print(paste("No zebrafish cells in sample", data_per_plate[i,2]))
+    cur_zebrafishData <- NA
+  }
+  if(all(cur_cellID$cell_ident == "zebrafish")){
+    print(paste("No human cells in sample", data_per_plate[i,1]))
+    cur_humanData <- NA
+  }
+  assign(data_per_plate[i,1],cur_humanData) 
+  assign(data_per_plate[i,2],cur_zebrafishData) 
+}
+
+# Merge human data ####
+sample_names_human <- data_per_plate[,1]
+
+h_data <- merge(get(sample_names_human[1]), y = mget(sample_names_human[-1]), add.cell.ids = sample_names_human, project = "Human_scRNAseq")
+h_data
+table(h_data$orig.ident) #make sure all objects were merged 
+
+h_data$treatment <- factor(h_data$orig.ident, levels = c("s035_human", "s036_human", "s037_human",
+                                                         "s038_human", "s039_human", "s040_human",
+                                                         "s052_human", "s053_human"),
+                           labels = c("PBS", "PBS", "PBS", 
+                                      "BEVA", "BEVA", "BEVA", 
+                                      "PBS", "BEVA"))
+
+h_data$time <- factor(h_data$orig.ident, levels = c("s035_human", "s036_human", "s037_human",
+                                                    "s038_human", "s039_human", "s040_human",
+                                                    "s052_human", "s053_human"),
+                      labels = c("4dpi", "4dpi", "4dpi", 
+                                 "4dpi", "4dpi", "4dpi",
+                                 "1dpi", "1dpi"))
+
+h_data <- subset(h_data, !(Well_ID %in% c("O21", "O22", "O23", "O24", "P21", "P22", "P23", "P24")))
+
+# --- Quality control ---------------------------------------------------------
+setwd(output_folder)
+
+
+## Adding QC parameters to metadata
+h_data$percent.mt <- PercentageFeatureSet(h_data, pattern = "^MT-")
+h_data$percent.ribo <- PercentageFeatureSet(h_data, pattern = "^RP[SL]")
+h_data$novelty <- log10(h_data$nFeature_RNA) / log10(h_data$nCount_RNA)
+
+## QC thresholds
+mt_threshold = 20
+nFeature_threshold = 300
+nCount_min = 500
+nCount_max = NULL
+novelty_threshold = 0.80
+
+samples <- SplitObject(h_data, split.by = "orig.ident")
+
+filtered_samples <- list()
+nCount_max_values <- numeric(length(samples))  # Pre-allocate a numeric vector
+
+# If your samples list has names, capture them
+sample_names <- names(samples)
+
+
+for (i in seq_along(samples)) {
+  current_sample <- samples[[i]]
+  
+  # Add QC metrics to metadata
+  nCount_max <- quantile(current_sample$nCount_RNA, 0.99)
+  
+  # Save nCount_max with the sample's name
+  nCount_max_values[i] <- nCount_max
+  
+  # Generate and save QC summary
+  qc_summary <- create_qc_summary(
+    seurat_obj = current_sample,
+    mt_threshold = mt_threshold,
+    nFeature_threshold = nFeature_threshold,
+    nCount_min = nCount_min,
+    nCount_max = nCount_max,
+    novelty_threshold = novelty_threshold
+  )
+  write_xlsx(qc_summary, paste0("qc_summary_", sample_names[i], ".xlsx"))
+  
+  # Subset based on QC thresholds
+  filtered_sample <- subset(
+    x = current_sample,
+    subset = (nCount_RNA > nCount_min) & 
+      (nCount_RNA < nCount_max) &
+      (nFeature_RNA > nFeature_threshold) & 
+      (novelty > novelty_threshold) & 
+      (percent.mt < mt_threshold)
+  )
+  
+  # Add filtered sample to the list with the original name
+  filtered_samples[[sample_names[i]]] <- filtered_sample
+}
+
+
+# Name the nCount_max_values vector
+names(nCount_max_values) <- sample_names
+print(nCount_max_values)
+# print(nCount_max_values)
+# s035_human s036_human s037_human s038_human s039_human s040_human s052_human s053_human 
+#   16106.07   11546.88   14219.93   16988.27   11376.52   15915.40   35852.43   46379.60  
+
+filtered_data <- merge(filtered_samples[[1]], y = filtered_samples[-1])
+h_data$status <- "Before QC"
+filtered_data$status <- "After QC"
+qc_data <- merge(h_data, y = filtered_data, add.cell.ids = c("Before", "After"))
+
+qc_data@meta.data$status <- factor(qc_data@meta.data$status, 
+                                   levels = c("Before QC", "After QC"))
+
+barplot <- QC_barplots(qc_data) + scale_y_continuous(limits = c(0, 400), expand = expansion(mult = c(0, 0))) + scale_fill_manual(values = custom_colors)
+barplot
+ggsave("1_QC_cell_counts.tiff", device = "tiff", units = "cm", width = 30, height = 8, dpi = 600)
+
+
+violinplot_hs <- QC_vlnplots(qc_data, 
+                          mt_threshold = mt_threshold,           
+                          nFeature_threshold = nFeature_threshold,     
+                          nCount_min = nCount_min,             
+                          nCount_max = NULL,            
+                          novelty_threshold = novelty_threshold,
+                          custom_colors = custom_colors[c(-1,-2,-3)])
+ggarrange(
+  as.ggplot(violinplot_hs, scale = 0.98), as.ggplot(violinplot_OC, scale = 0.98),
+  labels = c("A", "B"),
+  widths = c(1.5, 1)# Try 1.05, 1.1, etc. depending on how much space you need
+)
+
+fig1 <- ggarrange(
+  violinplot_hs, violinplot_OC,
+  labels = c("A", "B"), ncol = 1
+)
+setwd("~/Desktop/figures")
+ggsave("fig1.tiff",plot = fig1, device = "tiff", units = "cm", width = 30, height = 20, dpi = 600, bg = "white")
+
