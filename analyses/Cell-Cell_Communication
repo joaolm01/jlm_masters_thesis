@@ -1,0 +1,2562 @@
+# ------------------------------------------------------------------------------------------------ #
+# ------------------------------------------------------------------------------------------------ #
+# -------------------------------------- CellChat Analysis --------------------------------------- #
+# ---------------------------------- Zf Macrophages and Hs578T ----------------------------------- #
+# -------------------------------------- PBS vs Bevacizumab -------------------------------------- #
+# ------------------------------------------------------------------------------------------------ #
+# ---------------------------------------------------------------------------------- João Matos -- #
+# ------------------------------------------------------------------------------------------------ #
+
+# This script performs a comprehensive analysis of cell-cell communication between zebrafish 
+# macrophages and Hs578T cells in zebrafish xenografts using the CellChat package. It compares
+# signaling pathways and interactions between two treatment conditions: PBS and Bevacizumab (Beva).
+# Data preparation, ortholog conversion, metadata mapping, and visualization of communication
+# networks are all included.
+
+set.seed(seed = 123)
+
+# ---- Packages ------------------------------------------------------------------------------------
+library(orthogene) # Converts orthologs between species.
+library(Seurat) # Manages single-cell RNA-seq data.
+library(CellChat) # Analyzes and visualizes cell-cell communication.
+library(NMF) # Non-negative Matrix Factorization for pattern analysis.
+library(ggalluvial) # Visualizes alluvial plots for flow-based data.
+library(ComplexHeatmap) # Generates customizable and complex heatmaps.
+library(reticulate) # Facilitates interoperability between R and Python.
+quartz()
+# ---- Data treatment ------------------------------------------------------------------------------
+# Load pre-analyzed Seurat objects for zebrafish macrophages (macros_1dpi) and 
+# human cancer cells (hs_1dpi)
+macros_1dpi <- readRDS("~/Desktop/tams1dpi/tams1dpi.Rds")
+hs_1dpi <- readRDS("~/Desktop/hs1dpi/hs1dpi.Rds")
+
+# Defining Cluster Names for Macrophage
+cluster_mapping_zf <- c("0" = "Mac0", 
+                        "1" = "Mac1", 
+                        "2" = "Mac2")
+
+# Adding Cluster Names to Metadata (Macrophages)
+macros_1dpi@meta.data$clusters <- cluster_mapping_zf[macros_1dpi@meta.data$seurat_clusters]
+
+# Defining Cluster Names for Human Cells
+cluster_mapping_hs <- c("0" = "HsA", 
+                        "1" = "HsB", 
+                        "2" = "HsC", 
+                        "3" = "HsD")
+
+# Adding Cluster Names to Metadata (Human Cells)
+hs_1dpi@meta.data$clusters <- cluster_mapping_hs[hs_1dpi@meta.data$seurat_clusters]
+
+# Get normalized data from the SCT layer as a matrix
+zf <- macros_1dpi[["SCT"]]@data
+
+# Converting Zebrafish Genes to Human Orthologs
+# Extracts zebrafish gene expression data and converts it to human orthologs 
+# using orthogene. The non-1:1 ortholog strategy retains genes from both species,
+# and duplicate genes are aggregated by summation.
+zf_h <- orthogene::convert_orthologs(gene_df = zf,
+                                         gene_input = "rownames", 
+                                         gene_output = "rownames", 
+                                         input_species = "zebrafish",
+                                         output_species = "human",
+                                         non121_strategy = "keep_both_species",
+                                         agg_fun = "sum") 
+
+# Creating Seurat Object with Converted Genes
+# Creates a Seurat object (zf_h_macros_1dpi) from the converted human orthologs 
+# and assigns the metadata from the macros_1dpi object.
+zf_h_macros_1dpi <- CreateSCTAssayObject(zf_h)
+
+zf_h_macros_1dpi <- CreateSeuratObject(zf_h_macros_1dpi, assay = "SCT")
+
+zf_h_macros_1dpi@meta.data <- macros_1dpi@meta.data
+
+# Merging Zebrafish and Human Data
+# Combines the zebrafish (macrophage) and human datasets into a single Seurat 
+# object and assigns cluster identities as the default grouping factor.
+data <- merge(zf_h_macros_1dpi, hs_1dpi)
+Idents(data) <- data@meta.data$clusters
+
+# Subsetting Data Based on Treatment
+# Splits the combined dataset into two subsets based on treatment: pbs (control)
+# and beva (bevacizumab-treated).
+data_pbs <- subset(data, treatment == "PBS")
+data_pbs$samples <- "PBS"
+
+data_beva <- subset(data, treatment == "BEVA")
+data_beva$samples <- "BEVA"
+
+# ---- CellChat Analysis - PBS ---------------------------------------------------------------------
+
+# Setting Up CellChat Analysis
+# Initializes CellChat objects for the two subsets (pbs and beva) and sets the
+# working directory to store results for pbs.
+
+setwd("~/Desktop/cellchat_pbs")
+
+cellchat_pbs <- createCellChat(object = data_pbs,
+                               group.by = "clusters",
+                               assay = "SCT")
+
+cellchat_beva <- createCellChat(object = data_beva,
+                                group.by = "clusters",
+                                assay = "SCT")
+
+# Selecting Signaling Database
+# Loads the human signaling database and filters it to include only secreted 
+# signaling pathways.
+
+CellChatDB <- CellChatDB.human
+
+CellChatDB.use <- subsetDB(CellChatDB, search = NULL,
+                           key = "annotation")
+
+# Assigning Database and Subsetting Genes
+# Assigns the filtered database to the CellChat object and subsets the expression
+# data to relevant signaling genes.
+
+cellchat_pbs@DB <- CellChatDB.use
+cellchat_pbs <- subsetData(cellchat_pbs)
+
+# Paralelized Analysis of Over Expressed Genes/Interactions
+# Identifies over expressed genes and interactions, computes communication 
+# probabilities using trimmed means, aggregates networks, and computes 
+# centrality measures.
+
+future::plan("multisession", workers = 4)
+options(future.seed = TRUE)
+cellchat_pbs <- identifyOverExpressedGenes(cellchat_pbs)
+cellchat_pbs <- identifyOverExpressedInteractions(cellchat_pbs)
+cellchat_pbs <- computeCommunProb(cellchat_pbs, type = "triMean")
+cellchat_pbs <- computeCommunProbPathway(cellchat_pbs)
+cellchat_pbs <- aggregateNet(cellchat_pbs)
+cellchat_pbs <- netAnalysis_computeCentrality(cellchat_pbs, slot.name = "netP")
+
+##### Visualizing Interaction Networks
+
+### Circle Plots 
+
+# Generates circle plots showing the number of interactions between clusters.
+groupSize <- as.numeric(table(cellchat_pbs@idents))
+
+png(filename = "1_interaction_number.png",
+    width = 7.5,
+    height = 7.5,
+    units = "in",
+    res = 300)
+
+netVisual_circle(cellchat_pbs@net$count,
+                 vertex.weight = groupSize,
+                 weight.scale = T,
+                 label.edge= F)
+
+dev.off()
+
+# Generates circle plots showing the strength/weight of interactions between clusters.
+png(filename = "1_interaction_weight.png",
+    width = 7.5,
+    height = 7.5,
+    units = "in",
+    res = 300)
+
+netVisual_circle(cellchat_pbs@net$weight,
+                 vertex.weight = groupSize,
+                 weight.scale = T,
+                 label.edge= F)
+
+dev.off()
+
+# Generates circle plots showing the strength/weight of interactions between clusters, 
+# with a circle plot by cluster.
+
+#Extract s the matrix of interaction weights from the cellchat_pbs object. 
+# Each entry in this matrix represents the strength of communication between clusters.
+mat <- cellchat_pbs@net$weight
+
+# Loop through rows of the matrix
+for (i in 1:nrow(mat)) {
+  # Create a 1x1 plot for each interaction
+  
+  mat2 <- matrix(0,
+                 nrow = nrow(mat),
+                 ncol = ncol(mat),
+                 dimnames = dimnames(mat))
+  
+  mat2[i, ] <- mat[i, ]
+
+  # Save the individual plot to a PNG file
+  png(filename = paste0("1_weight_com_", rownames(mat)[i], ".png"), 
+      width = 7.5,
+      height = 7.5,
+      units = "in",
+      res = 300)
+  
+  # Generate the plot
+  netVisual_circle(mat2,
+                   vertex.weight = groupSize,
+                   weight.scale = TRUE, 
+                   edge.weight.max = max(mat),
+                   title.name = rownames(mat)[i])
+  
+  dev.off()
+}
+
+# Generates circle plots showing the strength/weight of interactions between clusters, 
+# with a circle plot by cluster, all in one image
+png(filename = "1_weight_com.png",
+    width = 13.33,
+    height = 7.5,
+    units = "in",
+    res = 600 )
+
+# Each entry in this matrix represents the strength of communication between clusters.
+mat <- cellchat_pbs@net$weight
+
+# Initializes the layout for the combined plot.
+par(mfrow = c(2,4), xpd=TRUE)
+
+# Loops through each interaction (row) and generates a circle plot for it.
+for (i in 1:nrow(mat)) {
+  
+  mat2 <- matrix(0,
+                 nrow = nrow(mat),
+                 ncol = ncol(mat),
+                 dimnames = dimnames(mat))
+  
+  mat2[i, ] <- mat[i, ]
+  
+  netVisual_circle(mat2,
+                   vertex.weight = groupSize,
+                   weight.scale = T,
+                   edge.weight.max = max(mat),
+                   title.name = rownames(mat)[i])
+}
+
+dev.off()
+
+# Get the pathways names
+pathways.show.all <- cellchat_pbs@netP$pathways
+
+# Get the cluster names
+clusters <- levels(cellchat_pbs@idents)
+
+# Looping Through Signaling Pathways
+# Iterates through all signaling pathways to create visualizations
+# (circle, chord, and role-based plots).
+for (i in 1:length(pathways.show.all)) {
+  pathway <- pathways.show.all[i]
+  message(paste("Processing:", pathway))
+  
+  tryCatch({
+    # Hierarchy plot
+    png(filename = paste0("2_", pathway, "_hierarchy.png"),
+        width = 10, height = 5, units = "in", res = 600)
+    
+    netVisual_aggregate(cellchat_pbs,
+                        signaling = pathway,
+                        layout = "hierarchy",
+                        vertex.receiver = 1:4,
+                        title.space = 3,
+                        legend.pos.x = -10)
+    
+    dev.off()
+  }, error = function(e) { message(paste("Error in hierarchy plot for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Circle plot
+    png(filename = paste0("2_", pathway, "_circle.png"),
+        width = 8, height = 8, units = "in", res = 600)
+    
+    netVisual_aggregate(cellchat_pbs,
+                        signaling = pathway,
+                        layout = "circle")
+    
+    dev.off()
+  }, error = function(e) { message(paste("Error in circle plot for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Chord diagram
+    png(filename = paste0("2_", pathway, "_chord.png"),
+        width = 8, height = 8, units = "in", res = 600)
+    
+    netVisual_aggregate(cellchat_pbs,
+                        signaling = pathway,
+                        layout = "chord")
+    
+    dev.off()
+  }, error = function(e) { message(paste("Error in chord diagram for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Ligand-Receptor contributions
+    result <- netAnalysis_contribution(cellchat_pbs,
+                                       signaling = pathway,
+                                       return.data = TRUE)
+    
+    ggsave(result$gg.obj, filename=paste0("2_", pathway, "_L-R_contribution.png"),
+           width = 6, height = 4, units = 'in', dpi = 600)
+    
+    write.csv(result$LR.contribution, file = paste0("2_", pathway, "_L-R_contribution.csv"), row.names = FALSE)
+  }, error = function(e) { message(paste("Error in L-R contribution for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Violin plot
+    plotGeneExpression(cellchat_pbs,
+                       signaling = pathway,
+                       enriched.only = TRUE,
+                       type = "violin", pt.size = 0.1)
+    
+    ggsave(filename=paste0("2_", pathway, "_gene_expression.png"),
+           width = 8, height = 8, units = 'in', dpi = 600)
+  }, error = function(e) { message(paste("Error in violin plot for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Dot plot (fixed to use cellchat_pbs)
+    plotGeneExpression(cellchat_pbs,
+                       signaling = pathway,
+                       enriched.only = TRUE,
+                       type = "dot", color.use = "red")
+    
+    ggsave(filename=paste0("2_", pathway, "_gene_expression_dot.png"),
+           width = 8, height = 8, units = 'in', dpi = 600)
+  }, error = function(e) { message(paste("Error in dot plot for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Heatmap for signaling roles
+    png(filename = paste0("2_", pathway, "_role.png"),
+        width = 8, height = 2.5, units = "in", res = 600)
+    
+    netAnalysis_signalingRole_network(cellchat_pbs,
+                                      signaling = pathway,
+                                      width = 8,
+                                      height = 2.5,
+                                      font.size = 10)
+    
+    dev.off()
+  }, error = function(e) { message(paste("Error in role heatmap for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Scatter plot for signaling roles
+    netAnalysis_signalingRole_scatter(cellchat_pbs,
+                                      signaling = pathway)
+    
+    ggsave(filename=paste0("2_", pathway, "_2d_role.png"), 
+           width = 5, height = 5, units = 'in', dpi = 600)
+  }, error = function(e) { message(paste("Error in role scatter plot for", pathway, ":", e$message)) })
+  
+  message(paste("Finished:", pathway))
+}
+
+# Bubble Plot for Signaling Interactions
+# Creates a bubble plot visualizing signaling interactions (ligand-receptor)
+# between clusters.
+result <- netVisual_bubble(cellchat_pbs,
+                 sources.use = 1:length(clusters),
+                 targets.use = 1:length(clusters),
+                 remove.isolate = FALSE, angle.x = 45, return.data = T)
+
+ggsave(result$gg.obj, filename = "3_bubbleplot_sign_interactions.png",
+       width = 13.33,
+       height = 10,
+       units = 'in',
+       dpi = 600)
+write.csv(result$communication, file = paste0("3_bubbleplot_sign_interactions.csv"), row.names = FALSE)
+
+
+# Scatter Plot for Signaling Roles
+# Generates a scatter plot that highlights the signaling roles (e.g., sender or receiver)
+# of cluster.
+netAnalysis_signalingRole_scatter(cellchat_pbs,
+                                  group = c(rep("Hs578T",4), rep("Macrophages",3)))
+
+ggsave(filename = "3_2d_role.png",
+       width = 6,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+# Heatmap for Outgoing Signaling Roles
+# Creates a heatmap focusing on the outgoing signaling roles of each cluster.
+png(filename = paste0("3_out_heatmap_role.png"),
+    width = 6,
+    height = 6,
+    units = "in",
+    res = 600)
+
+netAnalysis_signalingRole_heatmap(cellchat_pbs, pattern = "outgoing")
+
+dev.off()
+
+# Heatmap for Incoming Signaling Roles
+# Creates a heatmap focusing on the incoming signaling roles of each cluster.
+png(filename = paste0("3_in_heatmap_role.png"),
+    width = 6,
+    height = 6,
+    units = "in",
+    res = 600)
+
+netAnalysis_signalingRole_heatmap(cellchat_pbs, pattern = "incoming")
+
+dev.off()
+
+# Looping Through Clusters
+
+ for(i in 1:length(clusters)) {
+   
+  # Generates a chord diagram for the current cluster to visualize its role as 
+  # a sender (outgoing signals).
+  png(filename = paste0("4_", clusters[i], "_sender.png"),
+      width = 10,
+      height = 10,
+      units = "in",
+      res = 600 )
+  netVisual_chord_gene(cellchat_pbs,
+                       sources.use = i,
+                       targets.use = 1:length(levels(cellchat_pbs@idents)),
+                       lab.cex = 0.4,
+                       legend.pos.y = 20)
+  dev.off()
+  
+  # Generates a chord diagram for the current cluster to visualize its role as 
+  # a receiver (incoming signals).
+  png(filename = paste0("4_", clusters[i], "_receiver.png"),
+      width = 10,
+      height = 10,
+      units = "in",
+      res = 600)
+  
+  netVisual_chord_gene(cellchat_pbs,
+                       sources.use = 1:length(levels(cellchat_pbs@idents)),
+                       targets.use = i,
+                       lab.cex = 0.4,
+                       legend.pos.y = 20)
+  
+  dev.off()
+  
+}
+
+# Selecting the Optimal Number of Patterns (Outgoing)
+selectK(cellchat_pbs, pattern = "outgoing")
+
+ggsave(filename= "5_outgoing_pattern.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+nPatterns = 3
+
+# Identifying and Visualizing Outgoing Communication Patterns as heatmap
+png(filename = "5_outgoing_pattern_heatmap.png",
+    width = 6,
+    height = 6,
+    units = "in",
+    res = 600 )
+
+cellchat_pbs <- identifyCommunicationPatterns(cellchat_pbs,
+                                              pattern = "outgoing",
+                                              k = nPatterns, 
+                                              width = 3,
+                                              height = 7)
+
+dev.off()
+
+# River Plot for Outgoing Communication Patterns
+netAnalysis_river(cellchat_pbs, pattern = "outgoing")
+
+ggsave(filename = "5_outgoing_pattern_river.png",
+       width = 10,
+       height = 8,
+       units = 'in',
+       dpi = 600)
+
+# Dot Plot for Outgoing Communication Patterns
+netAnalysis_dot(cellchat_pbs, pattern = "outgoing")
+
+ggsave(filename = "5_outgoing_pattern_dot.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+# Selecting the Optimal Number of Patterns (Incoming)
+selectK(cellchat_pbs,
+        pattern = "incoming")
+
+ggsave(filename = "5_incoming_pattern.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+nPatterns = 3
+
+# Identifying and Visualizing Incoming Communication Patterns as Heatmap
+png(filename = "5_incoming_pattern_heatmap.png",
+    width = 6,
+    height = 6,
+    units = "in",
+    res = 600 )
+
+cellchat_pbs <- identifyCommunicationPatterns(cellchat_pbs,
+                                              pattern = "incoming",
+                                              k = nPatterns,
+                                              width = 3,
+                                              height = 8)
+
+dev.off()
+
+# River Plot for Incoming Communication Patterns
+netAnalysis_river(cellchat_pbs, pattern = "incoming")
+
+ggsave(filename = "5_incoming_pattern_river.png",
+       width = 10,
+       height = 8,
+       units = 'in',
+       dpi = 600)
+
+# Dot Plot for Incoming Communication Patterns
+netAnalysis_dot(cellchat_pbs, pattern = "incoming")
+
+ggsave(filename= "5_incoming_pattern_dot.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+
+
+# Compute functional similarity of the cell-cell communication network.
+cellchat_pbs <- computeNetSimilarity(cellchat_pbs,
+                                     type = "functional")
+
+# Embed the functional similarity network into a low-dimensional space.
+cellchat_pbs <- netEmbedding(cellchat_pbs,
+                             type = "functional", umap.method = "uwot")
+
+# Perform clustering on the embedded functional similarity network.
+cellchat_pbs <- netClustering(cellchat_pbs,
+                              type = "functional")
+cellchat_pbs@netP$pathways
+# Visualize the low-dimensional embedding of the functional similarity network 
+# with labeled clusters.
+netVisual_embedding(cellchat_pbs,
+                    type = "functional",
+                    label.size = 3.5,
+                    color.use = c("steelblue",
+                                  "tomato",
+                                  "lightseagreen",
+                                  "mediumvioletred"))
+
+ggsave(filename= "6_functional_similarity.png",
+       width = 7,
+       height = 7,
+       units = 'in',
+       dpi = 600)
+
+netVisual_embeddingZoomIn(cellchat_pbs, type = "functional",
+                          nCol = 2,
+                          label.size = 3.5,
+                          color.use = c("steelblue",
+                                        "tomato",
+                                        "lightseagreen",
+                                        "mediumvioletred"))
+ggsave(filename= "6_functional_similarity_zoom.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+# Compute structural similarity of the cell-cell communication network.
+cellchat_pbs <- computeNetSimilarity(cellchat_pbs,
+                                     type = "structural")
+
+# Embed the structural similarity network into a low-dimensional space.
+cellchat_pbs <- netEmbedding(cellchat_pbs,
+                             type = "structural", umap.method = "uwot")
+
+# Perform clustering on the embedded structural similarity network.
+cellchat_pbs <- netClustering(cellchat_pbs,
+                              type = "structural")
+
+# Visualize the low-dimensional embedding of the structural similarity network 
+# with labeled clusters.
+netVisual_embedding(cellchat_pbs,
+                    type = "structural",
+                    label.size = 3.5,
+                    color.use = c("steelblue",
+                                  "tomato",
+                                  "lightseagreen",
+                                  "mediumvioletred"))
+
+ggsave(filename= "6_structural_similarity.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+netVisual_embeddingZoomIn(cellchat_pbs, type = "structural",
+                          nCol = 2,
+                          label.size = 3.5,
+                          color.use = c("steelblue",
+                                        "tomato",
+                                        "lightseagreen",
+                                        "mediumvioletred"))
+ggsave(filename= "6_structural_similarity_zoom.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+
+
+# Saves the processed CellChat object (cellchat_pbs) to an .rds file
+saveRDS(cellchat_pbs,
+        file = "cellchat_pbs.rds")
+
+# ---- CellChat Analysis - BEVA --------------------------------------------------------------------
+# Sets the working directory to store results for beva.
+setwd("~/Desktop/cellchat_beva")
+
+# Assigning Database and Subsetting Genes
+# Assigns the filtered database to the CellChat object and subsets the expression
+# data to relevant signaling genes
+cellchat_beva@DB <- CellChatDB.use
+cellchat_beva <- subsetData(cellchat_beva)
+
+# Paralelized Analysis of Over Expressed Genes/Interactions
+# Identifies over expressed genes and interactions, computes communication 
+# probabilities using trimmed means, aggregates networks, and computes 
+# centrality measures.
+
+future::plan("multisession", workers = 4)
+cellchat_beva <- identifyOverExpressedGenes(cellchat_beva)
+cellchat_beva <- identifyOverExpressedInteractions(cellchat_beva)
+cellchat_beva <- computeCommunProb(cellchat_beva, type = "triMean")
+cellchat_beva <- computeCommunProbPathway(cellchat_beva)
+cellchat_beva <- aggregateNet(cellchat_beva)
+cellchat_beva <- netAnalysis_computeCentrality(cellchat_beva, slot.name = "netP")
+
+##### Visualizing Interaction Networks
+
+### Circle Plots 
+
+# Generates circle plots showing the number of interactions between clusters.
+groupSize <- as.numeric(table(cellchat_beva@idents))
+
+png(filename = "1_interaction_number.png", 
+    width = 7.5, 
+    height = 7.5, 
+    units = "in", 
+    res = 300)
+
+netVisual_circle(cellchat_beva@net$count, 
+                 vertex.weight = groupSize, 
+                 weight.scale = T, 
+                 label.edge= F)
+
+dev.off()
+
+# Generates circle plots showing the strength/weight of interactions between clusters.
+png(filename = "1_interaction_weight.png", 
+    width = 7.5, 
+    height = 7.5, 
+    units = "in", 
+    res = 300)
+
+netVisual_circle(cellchat_beva@net$weight, 
+                 vertex.weight = groupSize, 
+                 weight.scale = T, 
+                 label.edge= F)
+
+dev.off()
+
+# Generates circle plots showing the strength/weight of interactions between clusters, 
+# with a circle plot by cluster. 
+
+#Extract s the matrix of interaction weights from the cellchat_pbs object. 
+# Each entry in this matrix represents the strength of communication between clusters.
+mat <- cellchat_beva@net$weight
+
+# Loop through rows of the matrix
+for (i in 1:nrow(mat)) {
+  # Create a 1x1 plot for each interaction
+  mat2 <- matrix(0, 
+                 nrow = nrow(mat), 
+                 ncol = ncol(mat), 
+                 dimnames = dimnames(mat))
+  
+  mat2[i, ] <- mat[i, ]
+  
+  # Save the individual plot to a PNG file
+  png(filename = paste0("1_weight_com_", rownames(mat)[i], ".png"), 
+      width = 7.5,
+      height = 7.5,
+      units = "in",
+      res = 300)
+  
+  # Generate the plot
+  netVisual_circle(mat2,
+                   vertex.weight = groupSize,
+                   weight.scale = TRUE, 
+                   edge.weight.max = max(mat),
+                   title.name = rownames(mat)[i])
+  
+  dev.off()
+}
+
+# Generates circle plots showing the strength/weight of interactions between clusters, 
+# with a circle plot by cluster, all in one image
+png(filename = "1_weight_com.png",
+    width = 13.33,
+    height = 7.5,
+    units = "in",
+    res = 600)
+
+# Each entry in this matrix represents the strength of communication between clusters.
+mat <- cellchat_beva@net$weight
+
+# Initializes the layout for the combined plot.
+par(mfrow = c(2,4),
+    xpd=TRUE)
+
+# Loops through each interaction (row) and generates a circle plot for it.
+for (i in 1:nrow(mat)) {
+  
+  mat2 <- matrix(0,
+                 nrow = nrow(mat), 
+                 ncol = ncol(mat), 
+                 dimnames = dimnames(mat))
+  
+  mat2[i, ] <- mat[i, ]
+  
+  netVisual_circle(mat2, 
+                   vertex.weight = groupSize, 
+                   weight.scale = T, 
+                   edge.weight.max = max(mat), 
+                   title.name = rownames(mat)[i])
+}
+
+dev.off()
+
+# Get the pathways names
+pathways.show.all <- cellchat_beva@netP$pathways
+
+# Looping Through Signaling Pathways
+# Iterates through all signaling pathways to create visualizations
+# (circle, chord, and role-based plots).
+for (i in 1:length(pathways.show.all)) {
+  pathway <- pathways.show.all[i]
+  
+  message(paste("Processing:", pathway))
+  
+  tryCatch({
+    # Hierarchy plot
+    png(filename = paste0("2_", pathway, "_hierarchy.png"),
+        width = 10, height = 5, units = "in", res = 600)
+    
+    netVisual_aggregate(cellchat_beva,
+                        signaling = pathway,
+                        layout = "hierarchy",
+                        vertex.receiver = 1:4, 
+                        title.space = 3, 
+                        legend.pos.x = -10)
+    
+    dev.off()
+  }, error = function(e) { message(paste("Error in hierarchy plot for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Circle plot
+    png(filename = paste0("2_", pathway, "_circle.png"), 
+        width = 9, height = 9, units = "in", res = 600 )
+    
+    netVisual_aggregate(cellchat_beva, 
+                        signaling = pathway, 
+                        layout = "circle")
+    
+    dev.off()
+  }, error = function(e) { message(paste("Error in circle plot for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Chord diagram
+    png(filename = paste0("2_", pathway, "_chord.png"), 
+        width = 8, height = 8, units = "in", res = 600)
+    
+    netVisual_aggregate(cellchat_beva, 
+                        signaling = pathway, 
+                        layout = "chord")
+    
+    dev.off()
+  }, error = function(e) { message(paste("Error in chord diagram for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Ligand-Receptor contributions
+    result <- netAnalysis_contribution(cellchat_beva,
+                                       signaling = pathway,
+                                       return.data = TRUE)
+    
+    ggsave(result$gg.obj, filename=paste0("2_", pathway, "_L-R_contribution.png"),
+           width = 6, height = 4, units = 'in', dpi = 600)
+    
+    write.csv(result$LR.contribution, file = paste0("2_", pathway, "_L-R_contribution.csv"), row.names = FALSE)
+  }, error = function(e) { message(paste("Error in L-R contribution for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Violin plot
+    plotGeneExpression(cellchat_beva,
+                       signaling = pathway,
+                       enriched.only = TRUE,
+                       type = "violin",
+                       pt.size = 0.1)
+    
+    ggsave(filename=paste0("2_", pathway, "_gene_expression.png"),
+           width = 8, height = 8, units = 'in', dpi = 600)
+  }, error = function(e) { message(paste("Error in violin plot for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Dot plot
+    plotGeneExpression(cellchat_beva,
+                       signaling = pathway,
+                       enriched.only = TRUE,
+                       type = "dot", color.use = "red")
+    
+    ggsave(filename=paste0("2_", pathway, "_gene_expression_dot.png"),
+           width = 8, height = 8, units = 'in', dpi = 600)
+  }, error = function(e) { message(paste("Error in dot plot for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Heatmap for signaling roles
+    png(filename = paste0("2_", pathway, "_role.png"), 
+        width = 8, height = 2.5, units = "in", res = 600)
+    
+    netAnalysis_signalingRole_network(cellchat_beva,
+                                      signaling = pathway,
+                                      width = 8,
+                                      height = 2.5,
+                                      font.size = 10)
+    
+    dev.off()
+  }, error = function(e) { message(paste("Error in role heatmap for", pathway, ":", e$message)) })
+  
+  tryCatch({
+    # Scatter plot for signaling roles
+    netAnalysis_signalingRole_scatter(cellchat_beva,
+                                      signaling = pathway)
+    
+    ggsave(filename=paste0("2_", pathway, "_2d_role.png"), 
+           width = 5, height = 5, units = 'in', dpi = 600)
+  }, error = function(e) { message(paste("Error in role scatter plot for", pathway, ":", e$message)) })
+  
+  message(paste("Finished:", pathway))
+}
+
+# Bubble Plot for Signaling Interactions
+# Creates a bubble plot visualizing signaling interactions (ligand-receptor)
+# between clusters.
+netVisual_bubble(cellchat_beva, 
+                 sources.use = c(1:8), 
+                 targets.use = c(1:8), 
+                 remove.isolate = FALSE)
+
+ggsave(filename= "3_bubbleplot_sign_interactions.png", 
+       width = 13.33, 
+       height = 11, 
+       units = 'in', 
+       dpi = 600)
+
+# Scatter Plot for Signaling Roles
+# Generates a scatter plot that highlights the signaling roles (e.g., sender or receiver)
+# of cluster.
+netAnalysis_signalingRole_scatter(cellchat_beva)
+
+ggsave(filename= "3_2d_role.png", 
+       width = 6, 
+       height = 5, 
+       units = 'in', 
+       dpi = 600)
+
+# Heatmap for Outgoing Signaling Roles
+# Creates a heatmap focusing on the outgoing signaling roles of each cluster.
+png(filename = paste0("3_out_heatmap_role.png"), 
+    width = 6, 
+    height = 6, 
+    units = "in", 
+    res = 600)
+
+netAnalysis_signalingRole_heatmap(cellchat_beva, pattern = "outgoing")
+
+dev.off()
+
+# Heatmap for Incoming Signaling Roles
+# Creates a heatmap focusing on the incoming signaling roles of each cluster.
+png(filename = paste0("3_in_heatmap_role.png"),
+    width = 6, 
+    height = 6, 
+    units = "in", 
+    res = 600)
+
+netAnalysis_signalingRole_heatmap(cellchat_beva, pattern = "incoming")
+
+dev.off()
+
+# Looping Through Clusters
+for(i in 1:length(clusters)) {
+  # Generates a chord diagram for the current cluster to visualize its role as a 
+  # sender (outgoing signals).
+  png(filename = paste0("4_", levels(cellchat_beva@idents)[i], "_sender.png"),
+      width = 8,
+      height = 8,
+      units = "in",
+      res = 600)
+  
+  netVisual_chord_gene(cellchat_beva,
+                       sources.use = i,
+                       targets.use = 1:length(levels(cellchat_pbs@idents)),
+                       lab.cex = 0.4,
+                       legend.pos.y = 20)
+  dev.off()
+  
+  # Generates a chord diagram for the current cluster to visualize its role as a
+  # receiver (incoming signals).
+  png(filename = paste0("4_", levels(cellchat_beva@idents)[i], "_receiver.png"),
+      width = 8,
+      height = 8,
+      units = "in",
+      res = 600)
+  
+  netVisual_chord_gene(cellchat_beva,
+                       sources.use = 1:length(levels(cellchat_beva@idents)),
+                       targets.use = i,
+                       lab.cex = 0.4,
+                       legend.pos.y = 20)
+  
+  dev.off()
+  
+}
+
+# Selecting the Optimal Number of Patterns (Outgoing)
+selectK(cellchat_beva, pattern = "outgoing")
+
+ggsave(filename= "5_outgoing_pattern.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+nPatterns = 3
+
+# Identifying and Visualizing Outgoing Communication Patterns as heatmap
+png(filename = "5_outgoing_pattern_heatmap.png",
+    width = 6,
+    height = 7,
+    units = "in",
+    res = 600)
+
+cellchat_beva <- identifyCommunicationPatterns(cellchat_beva,
+                                               pattern = "outgoing",
+                                               k = nPatterns,
+                                               width = 3,
+                                               height = 9)
+
+dev.off()
+
+# River Plot for Outgoing Communication Patterns
+netAnalysis_river(cellchat_beva, pattern = "outgoing")
+
+ggsave(filename= "5_outgoing_pattern_river.png",
+       width = 10, 
+       height = 8, 
+       units = 'in', 
+       dpi = 600)
+
+# Dot Plot for Outgoing Communication Patterns
+netAnalysis_dot(cellchat_beva, pattern = "outgoing")
+
+ggsave(filename= "5_outgoing_pattern_dot.png", 
+       width = 7, 
+       height = 5, 
+       units = 'in', 
+       dpi = 600)
+
+# Selecting the Optimal Number of Patterns (Incoming)
+selectK(cellchat_beva, pattern = "incoming")
+
+ggsave(filename= "5_incoming_pattern.png", 
+       width = 7, 
+       height = 5, 
+       units = 'in', 
+       dpi = 600)
+
+nPatterns = 3
+
+# Identifying and Visualizing Incoming Communication Patterns as Heatmap
+png(filename = "5_incoming_pattern_heatmap.png", 
+    width = 6, 
+    height = 7, 
+    units = "in", 
+    res = 600)
+
+cellchat_beva <- identifyCommunicationPatterns(cellchat_beva,
+                                               pattern = "incoming", 
+                                               k = nPatterns,
+                                               width = 3,
+                                               height = 9)
+
+dev.off()
+
+# River Plot for Incoming Communication Patterns
+netAnalysis_river(cellchat_beva, pattern = "incoming")
+
+ggsave(filename= "5_incoming_pattern_river.png",
+       width = 10, 
+       height = 8, 
+       units = 'in', 
+       dpi = 600)
+
+# Dot Plot for Incoming Communication Patterns
+netAnalysis_dot(cellchat_beva, pattern = "incoming")
+
+ggsave(filename= "5_incoming_pattern_dot.png", 
+       width = 7, 
+       height = 5, 
+       units = 'in', 
+       dpi = 600)
+
+
+# Compute functional similarity of the cell-cell communication network.
+cellchat_beva <- computeNetSimilarity(cellchat_beva,
+                                     type = "functional")
+
+# Embed the functional similarity network into a low-dimensional space.
+cellchat_beva <- netEmbedding(cellchat_beva,
+                             type = "functional", umap.method = "uwot")
+
+# Perform clustering on the embedded functional similarity network.
+cellchat_beva <- netClustering(cellchat_beva,
+                              type = "functional")
+
+# Visualize the low-dimensional embedding of the functional similarity network 
+# with labeled clusters.
+netVisual_embedding(cellchat_beva,
+                    type = "functional",
+                    label.size = 3.5,
+                    color.use = c("steelblue",
+                                  "tomato",
+                                  "lightseagreen",
+                                  "mediumvioletred"))
+ggsave(filename= "6_functional_similarity.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+netVisual_embeddingZoomIn(cellchat_pbs, type = "functional",
+                          nCol = 2,
+                          label.size = 3.5,
+                          color.use = c("steelblue",
+                                        "tomato",
+                                        "lightseagreen",
+                                        "mediumvioletred"))
+ggsave(filename= "6_functional_similarity_zoom.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+# Compute structural similarity of the cell-cell communication network.
+cellchat_beva <- computeNetSimilarity(cellchat_beva,
+                                     type = "structural")
+
+# Embed the structural similarity network into a low-dimensional space.
+cellchat_beva <- netEmbedding(cellchat_beva,
+                             type = "structural", umap.method = "uwot")
+
+# Perform clustering on the embedded structural similarity network.
+cellchat_beva <- netClustering(cellchat_beva,
+                              type = "structural")
+
+# Visualize the low-dimensional embedding of the structural similarity network 
+# with labeled clusters.
+netVisual_embedding(cellchat_beva,
+                    type = "structural",
+                    label.size = 3.5,
+                    color.use = c("steelblue",
+                                  "tomato",
+                                  "lightseagreen",
+                                  "mediumvioletred"))
+
+ggsave(filename= "6_structural_similarity.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+netVisual_embeddingZoomIn(cellchat_pbs, type = "structural",
+                          nCol = 2,
+                          label.size = 3.5,
+                          color.use = c("steelblue",
+                                        "tomato",
+                                        "lightseagreen",
+                                        "mediumvioletred"))
+ggsave(filename= "6_structural_similarity_zoom.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+# Saves the processed CellChat object (cellchat_beva) to an .rds file
+saveRDS(cellchat_beva, file = "cellchat_beva.rds")
+
+
+
+# ---- CellChat Analysis - Differential ------------------------------------------------------------
+# Sets the working directory to store results for differential analysis
+setwd("~/Desktop/cellchat_diff")
+
+# Merging Objects and Preparing for Comparison
+object.list <- list(PBS = cellchat_pbs, BEVA = cellchat_beva)
+cellchat <- mergeCellChat(object.list, 
+                          add.names = names(object.list),cell.prefix = T)
+
+# Comparing Interactions
+# Interaction Number and Strength Comparison
+compareInteractions(cellchat,
+                    show.legend = F,
+                    group = c("PBS","BEVA"),
+                    color.use = c("tomato","steelblue")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1)))
+  
+ ggsave(filename = "1_diff_inter_number.png", 
+       width = 3, 
+       height = 3, 
+       units = 'in', 
+       dpi = 600)
+
+compareInteractions(cellchat,
+                    show.legend = F,
+                    group = c("PBS","BEVA"),
+                    measure = "weight",
+                    color.use = c("tomato","steelblue")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1)))
+
+ggsave(filename = "1_diff_inter_strength.png",
+       width = 3, 
+       height = 3, 
+       units = 'in', 
+       dpi = 600)
+
+# Interaction Circle Visualization - Visualizes interaction differences as
+# circular networks.
+png(filename= "1_diff_inter_number_circle.png", 
+    width = 8, 
+    height = 8, 
+    units = "in", 
+    res = 600)
+
+netVisual_diffInteraction(cellchat, weight.scale = T)
+dev.off()
+
+png(filename= "1_diff_inter_strength_circle.png", 
+    width = 8, 
+    height = 8, 
+    units = "in", 
+    res = 600)
+
+netVisual_diffInteraction(cellchat, 
+                          weight.scale = T,
+                          measure = "weight")
+
+dev.off()
+
+# Heatmap Visualization -  Heatmaps of interaction numbers and strengths across groups.
+png(filename = "1_diff_inter_number_heatmap.png",
+    width = 5,
+    height = 4,
+    units = "in",
+    res = 600)
+
+netVisual_heatmap(cellchat)
+
+dev.off()
+
+png(filename = "1_diff_inter_strength_heatmap.png",
+    width = 5,
+    height = 4,
+    units = "in", 
+    res = 600)
+
+netVisual_heatmap(cellchat, measure = "weight")
+
+dev.off()
+
+# Calculate Link Counts Across Datasets
+# rowSums(x@net$count): Sums the interactions for each source cell.
+# colSums(x@net$count): Sums the interactions for each target cell.
+# diag(x@net$count): Removes the self-interactions (diagonal values).
+
+num.link <- sapply(object.list, 
+                   function(x) 
+                     {rowSums(x@net$count) + colSums(x@net$count)-diag(x@net$count)})
+
+# Determine Min/Max Values for Dot Size Control
+# This helps control the visual scaling of the dot sizes for different datasets.
+weight.MinMax <- c(min(num.link), max(num.link))
+
+# Generate Scatter Plots of Signaling Roles - Creates scatter plots for each 
+# dataset in object.list using netAnalysis_signalingRole_scatter.
+gg <- list()
+
+for (i in 1:length(object.list)) {
+  gg[[i]] <- netAnalysis_signalingRole_scatter(object.list[[i]], 
+                                               title = names(object.list)[i], 
+                                               weight.MinMax = weight.MinMax, 
+                                               group = c(rep("Hs578T", 4), rep("Macrophages", 3))) +
+    xlim(c(0, 7)) +  # Example x-axis range from 0 to 100
+    ylim(c(0, 6)) +
+    theme(text = element_text(face = "bold")) + NoLegend()
+}
+
+# Combine and Save Scatter Plots
+patchwork::wrap_plots(plots = gg)
+
+ggsave(filename= "2_diff_2d_strength.png",
+       width = 9,
+       height = 4, 
+       units = "in", 
+       dpi = 600)
+
+# Pathway-Specific Signalling Changes
+# Analyzes pathway-specific signalling changes for each cluster (PBS vs. BEVA)
+for (i in levels(cellchat@idents$joint)){
+  
+  netAnalysis_signalingChanges_scatter(cellchat, 
+                                       idents.use = i, 
+                                       do.label = T, 
+                                       color.use = c("black", "steelblue", "tomato"))
+  
+  ggsave(filename= paste0("3_", i, "_sign_changes.png"), 
+         width = 8, 
+         height = 4, 
+         units = "in", 
+         dpi = 600)
+  
+}
+
+# Ligand-Receptor Interaction Bubble Plot
+netVisual_bubble(cellchat, 
+                 sources.use = 1:length(levels(cellchat@idents$joint)), 
+                 targets.use = 1:length(levels(cellchat@idents$joint)),  
+                 comparison = c(1, 2),
+                 angle.x = 45, 
+                 color.text = c("steelblue", "tomato")
+                )
+
+ggsave(filename = "4_LR_diff_heatmap.png",
+       width = 25,
+       height = 15,
+       units = "in",
+       dpi = 600)
+
+# Up-Regulated Ligand-Receptor Interactions Bubble Plot
+netVisual_bubble(cellchat,
+                 sources.use = 1:length(levels(cellchat@idents$joint)),
+                 targets.use = 1:length(levels(cellchat@idents$joint)), 
+                 comparison = c(1, 2), 
+                 max.dataset = 2, 
+                 title.name = "Increased signaling", 
+                 angle.x = 45, 
+                 remove.isolate = T,
+                 color.text = c("steelblue", "tomato"))
+
+ggsave(filename= "4_LR_up_heatmap.png", 
+       width = 25, 
+       height = 15, 
+       units = "in", 
+       dpi = 600)
+
+# Down-Regulated Ligand-Receptor Interactions Bubble Plot
+netVisual_bubble(cellchat, 
+                 sources.use = 1:length(levels(cellchat@idents$joint)), 
+                 targets.use = 1:length(levels(cellchat@idents$joint)),  
+                 comparison = c(1, 2), 
+                 max.dataset = 1, 
+                 title.name = "Decreased signaling", 
+                 angle.x = 45, 
+                 remove.isolate = T,
+                 color.text = c("steelblue", "tomato"))
+
+ggsave(filename= "4_LR_down_heatmap.png", 
+       width = 25, 
+       height = 15, 
+       units = "in", 
+       dpi = 600)
+
+
+clusters <- levels(cellchat_pbs@idents)
+
+### Rank of Overall communication
+
+# Overall
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = NULL,
+        stacked = F,
+        do.stat = T,paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_overall.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Overall stacked
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = NULL,
+        stacked = T,
+        do.stat = T,paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_overall_stacked.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Overall normal + stacked
+a <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             sources.use = NULL,
+             targets.use = NULL ,
+             stacked = F,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato")) + NoLegend() +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+b <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             sources.use = NULL,
+             targets.use = NULL ,
+             stacked = T,
+             do.stat = T,paired.test = F,
+             color.use = c("steelblue", "tomato"), ) +
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.x = element_line(color = "black")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+a + b
+ggsave(filename = paste0("5_rank_overall_all.png"),
+       width = 7,
+       height = 5,
+       units = "in",
+       dpi = 600)
+
+# Overall LR
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = NULL, 
+        slot.name = "net",
+        stacked = F,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_LR_overall.png",
+       width = 5,
+       height = 15, 
+       units = "in", 
+       dpi = 600)
+
+# Overall Stacked LR 
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = NULL, 
+        slot.name = "net",
+        stacked = T,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_LR_stacked_overall.png",
+       width = 5,
+       height = 15, 
+       units = "in", 
+       dpi = 600)
+
+# Overall normal + stacked LR
+a <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             slot.name = "net",
+             sources.use = NULL,
+             targets.use = NULL ,
+             stacked = F,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato")) + NoLegend() +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+b <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             slot.name = "net",
+             sources.use = NULL,
+             targets.use = NULL ,
+             stacked = T,
+             do.stat = T,paired.test = F,
+             color.use = c("steelblue", "tomato"), ) +
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.x = element_line(color = "black")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+a + b
+ggsave(filename = paste0("5_rank_LR_overall_all.png"),
+       width = 7,
+       height = 15,
+       units = "in",
+       dpi = 600)
+
+### Hs578T as Source
+
+# Hs normal source
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = 1:4,
+        targets.use = NULL,
+        stacked = F,
+        do.stat = T,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_Hs_source.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Hs stacked source
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = 1:4,
+        targets.use = NULL,
+        stacked = F,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_Hs_source_stacked.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Hs normal + stacked source
+a <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             sources.use = 1:4,
+             targets.use = NULL ,
+             stacked = F,
+             do.stat = T,paired.test = F,
+             color.use = c("steelblue", "tomato")) + NoLegend() +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+b <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             sources.use = 1:4,
+             targets.use = NULL ,
+             stacked = T,
+             do.stat = T,paired.test = F,
+             color.use = c("steelblue", "tomato"), ) +
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.x = element_line(color = "black")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+a + b
+ggsave(filename = paste0("5_rank_Hs_source_all.png"),
+       width = 7,
+       height = 5,
+       units = "in",
+       dpi = 600)
+
+# Hs Normal LR source
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = 1:4,
+        targets.use = NULL, 
+        slot.name = "net",
+        stacked = F,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_LR_Hs_source.png",
+       width = 5,
+       height = 15, 
+       units = "in", 
+       dpi = 600)
+
+# Hs Stacked LR source
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = 1:4,
+        targets.use = NULL, 
+        slot.name = "net",
+        stacked = T,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_LR_stacked_Hs_source.png",
+       width = 5,
+       height = 15, 
+       units = "in", 
+       dpi = 600)
+
+# Hs normal + stacked LR source
+a <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             slot.name = "net",
+             sources.use = 1:4,
+             targets.use = NULL,
+             stacked = F,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato")) + NoLegend() +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+b <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             slot.name = "net",
+             sources.use = 1:4,
+             targets.use = NULL,
+             stacked = T,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato"), ) +
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.x = element_line(color = "black")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+a + b
+ggsave(filename = paste0("5_rank_LR_Hs_source_all.png"),
+       width = 7,
+       height = 15,
+       units = "in",
+       dpi = 600)
+
+# Hs578T as Target 
+
+# Hs normal target
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = 1:4,
+        stacked = F,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_Hs_target.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Hs stacked target
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = 1:4,
+        stacked = F,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_Hs_target_stacked.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Hs normal + stacked target
+a <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             sources.use = NULL,
+             targets.use = 1:4,
+             stacked = F,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato")) + NoLegend() +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+b <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             sources.use = NULL,
+             targets.use = 1:4,
+             stacked = T,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato"), ) +
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.x = element_line(color = "black")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+a + b
+ggsave(filename = paste0("5_rank_Hs_target_all.png"),
+       width = 7,
+       height = 5,
+       units = "in",
+       dpi = 600)
+
+# Hs Normal LR target
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = 1:4, 
+        slot.name = "net",
+        stacked = F,
+        do.stat = T,paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_LR_Hs_target.png",
+       width = 5,
+       height = 15, 
+       units = "in", 
+       dpi = 600)
+
+# Hs Stacked LR target
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = 1:4, 
+        slot.name = "net",
+        stacked = T,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_LR_stacked_Hs_target.png",
+       width = 5,
+       height = 15, 
+       units = "in", 
+       dpi = 600)
+
+# Hs normal + stacked LR target
+a <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             slot.name = "net",
+             sources.use = NULL,
+             targets.use = 1:4,
+             stacked = F,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato")) + NoLegend() +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+b <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             slot.name = "net",
+             sources.use = NULL,
+             targets.use = 1:4,
+             stacked = T,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato"), ) +
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.x = element_line(color = "black")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+a + b
+ggsave(filename = paste0("5_rank_LR_Hs_target_all.png"),
+       width = 7,
+       height = 15,
+       units = "in",
+       dpi = 600)
+
+### Macrophages as Source
+
+# Macro normal source
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = 5:8,
+        targets.use = NULL,
+        stacked = F,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_Macro_source.png",
+       width = 5,
+       height = 15, 
+       units = "in", 
+       dpi = 600)
+
+# Macro stacked source
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = 5:8,
+        targets.use = NULL,
+        stacked = F,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_Macro_source_stacked.png",
+       width = 5,
+       height = 15, 
+       units = "in", 
+       dpi = 600)
+
+# Macro normal + stacked source
+a <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             sources.use = 5:8,
+             targets.use = NULL ,
+             stacked = F,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato")) + NoLegend() +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+b <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             sources.use = 5:8,
+             targets.use = NULL ,
+             stacked = T,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato"), ) +
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.x = element_line(color = "black")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+a + b
+ggsave(filename = paste0("5_rank_Macro_source_all.png"),
+       width = 7,
+       height = 5,
+       units = "in",
+       dpi = 600)
+
+# Macro Normal LR source
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = 5:8,
+        targets.use = NULL, 
+        slot.name = "net",
+        stacked = F,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_LR_Macro_source.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Macro Stacked LR source
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = 5:8,
+        targets.use = NULL, 
+        slot.name = "net",
+        stacked = T,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_LR_stacked_Macro_source.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Macro normal + stacked LR source
+a <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             slot.name = "net",
+             sources.use = 5:8,
+             targets.use = NULL,
+             stacked = F,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato")) + NoLegend() +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+b <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             slot.name = "net",
+             sources.use = 5:8,
+             targets.use = NULL,
+             stacked = T,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato"), ) +
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.x = element_line(color = "black")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+a + b
+ggsave(filename = paste0("5_rank_LR_Macro_source_all.png"),
+       width = 7,
+       height = 5,
+       units = "in",
+       dpi = 600)
+
+# Macrophages as a target
+
+# Macro normal target
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = 5:8,
+        stacked = F,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_Macro_target.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Macro stacked target
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = 5:8,
+        stacked = F,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_Macro_target_stacked.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Macro normal + stacked target
+a <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             sources.use = NULL,
+             targets.use = 5:8 ,
+             stacked = F,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato")) + NoLegend() +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+b <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             sources.use = NULL,
+             targets.use = 5:8,
+             stacked = T,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato"), ) +
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.x = element_line(color = "black")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+a + b
+ggsave(filename = paste0("5_rank_Macro_target_all.png"),
+       width = 7,
+       height = 5,
+       units = "in",
+       dpi = 600)
+
+# Macro Normal LR target
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = 5:8, 
+        slot.name = "net",
+        stacked = F,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_LR_Macro_target.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Macro Stacked LR target
+rankNet(cellchat, 
+        mode = "comparison",
+        measure = "weight",
+        sources.use = NULL,
+        targets.use = 5:8, 
+        slot.name = "net",
+        stacked = T,
+        do.stat = T, paired.test = F,
+        color.use = c("steelblue", "tomato")) +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename = "5_rank_LR_stacked_Macro_target.png",
+       width = 5,
+       height = 5, 
+       units = "in", 
+       dpi = 600)
+
+# Macro normal + stacked LR target
+a <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             slot.name = "net",
+             sources.use = NULL,
+             targets.use = 5:8,
+             stacked = F,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato")) + NoLegend() +
+  theme(text = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+b <- rankNet(cellchat, 
+             mode = "comparison",
+             measure = "weight",
+             slot.name = "net",
+             sources.use = NULL,
+             targets.use = 5:8,
+             stacked = T,
+             do.stat = T, paired.test = F,
+             color.use = c("steelblue", "tomato"), ) +
+  theme(text = element_text(face = "bold"),
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        axis.line.x = element_line(color = "black")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+a + b
+ggsave(filename = paste0("5_rank_LR_Macro_target_all.png"),
+       width = 7,
+       height = 5,
+       units = "in",
+       dpi = 600)
+
+### Each cluster as source and target
+
+for (i in clusters) {
+  
+  # Normal source
+  rankNet(cellchat, 
+          mode = "comparison",
+          measure = "weight",
+          sources.use = i,
+          targets.use = NULL,
+          stacked = F,
+          do.stat = T, paired.test = F,
+          color.use = c("steelblue", "tomato")) +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  ggsave(filename =  paste0("5_", i,"_rank_source.png"),
+         width = 5,
+         height = 5, 
+         units = "in", 
+         dpi = 600)
+  
+  # Stacked source
+  rankNet(cellchat, 
+          mode = "comparison",
+          measure = "weight",
+          sources.use = i,
+          targets.use = NULL,
+          stacked = T,
+          do.stat = T, paired.test = F,
+          color.use = c("steelblue", "tomato")) +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  ggsave(filename = paste0("5_",i,"_rank_source_stacked.png"),
+         width = 5,
+         height = 5, 
+         units = "in", 
+         dpi = 600)
+  
+  # Normal + stacked source
+  a <- rankNet(cellchat, 
+               mode = "comparison",
+               measure = "weight",
+               sources.use = i,
+               targets.use = NULL ,
+               stacked = F,
+               do.stat = T, paired.test = F,
+               color.use = c("steelblue", "tomato")) + NoLegend() +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  b <- rankNet(cellchat, 
+               mode = "comparison",
+               measure = "weight",
+               sources.use = i,
+               targets.use = NULL ,
+               stacked = T,
+               do.stat = T, paired.test = F,
+               color.use = c("steelblue", "tomato"), ) +
+    theme(text = element_text(face = "bold"),
+          axis.text.y = element_blank(),
+          axis.ticks.y = element_blank(),
+          axis.line.x = element_line(color = "black")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  a + b
+  ggsave(filename = paste0("5_",i,"_rank_source_all.png"),
+         width = 7,
+         height = 5,
+         units = "in",
+         dpi = 600)
+  
+  # Normal LR source
+  rankNet(cellchat, 
+          mode = "comparison",
+          measure = "weight",
+          sources.use = i,
+          targets.use = NULL, 
+          slot.name = "net",
+          stacked = F, paired.test = F,
+          do.stat = T,
+          color.use = c("steelblue", "tomato")) +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  ggsave(filename = paste0("5_",i,"_rank_LR_source.png"),
+         width = 5,
+         height = 5, 
+         units = "in", 
+         dpi = 600)
+  
+  # Stacked LR source
+  rankNet(cellchat, 
+          mode = "comparison",
+          measure = "weight",
+          sources.use = i,
+          targets.use = NULL, 
+          slot.name = "net",
+          stacked = T,
+          do.stat = T, paired.test = F,
+          color.use = c("steelblue", "tomato")) +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  ggsave(filename = paste0("5_",i,"_rank_LR_source_stacked.png"),
+         width = 5,
+         height = 5, 
+         units = "in", 
+         dpi = 600)
+  
+  # Normal + stacked LR source
+  a <- rankNet(cellchat, 
+               mode = "comparison",
+               measure = "weight",
+               slot.name = "net",
+               sources.use = i,
+               targets.use = NULL ,
+               stacked = F,
+               do.stat = T, paired.test = F,
+               color.use = c("steelblue", "tomato")) + NoLegend() +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  b <- rankNet(cellchat, 
+               mode = "comparison",
+               measure = "weight",
+               slot.name = "net",
+               sources.use = i,
+               targets.use = NULL ,
+               stacked = T,
+               do.stat = T, paired.test = F,
+               color.use = c("steelblue", "tomato"), ) +
+    theme(text = element_text(face = "bold"),
+          axis.text.y = element_blank(),
+          axis.ticks.y = element_blank(),
+          axis.line.x = element_line(color = "black")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  a + b
+  ggsave(filename = paste0("5_",i,"_rank_LR_source_all.png"),
+         width = 7,
+         height = 5,
+         units = "in",
+         dpi = 600)
+  
+  # Normal target
+  rankNet(cellchat, 
+          mode = "comparison",
+          measure = "weight",
+          sources.use = NULL,
+          targets.use = i,
+          stacked = F,
+          do.stat = T, paired.test = F,
+          color.use = c("steelblue", "tomato")) +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  ggsave(filename =  paste0("5_", i,"_rank_target.png"),
+         width = 5,
+         height = 5, 
+         units = "in", 
+         dpi = 600)
+  
+  # Stacked target
+  rankNet(cellchat, 
+          mode = "comparison",
+          measure = "weight",
+          sources.use = NULL,
+          targets.use = i,
+          stacked = T,
+          do.stat = T, paired.test = F,
+          color.use = c("steelblue", "tomato")) +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  ggsave(filename = paste0("5_",i,"_rank_target_stacked.png"),
+         width = 5,
+         height = 5, 
+         units = "in", 
+         dpi = 600)
+  
+  # Normal + stacked target
+  a <- rankNet(cellchat, 
+               mode = "comparison",
+               measure = "weight",
+               sources.use = NULL,
+               targets.use = i,
+               stacked = F,
+               do.stat = T, paired.test = F,
+               color.use = c("steelblue", "tomato")) + NoLegend() +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  b <- rankNet(cellchat, 
+               mode = "comparison",
+               measure = "weight",
+               sources.use = NULL,
+               targets.use = i,
+               stacked = T,
+               do.stat = T, paired.test = F,
+               color.use = c("steelblue", "tomato"), ) +
+    theme(text = element_text(face = "bold"),
+          axis.text.y = element_blank(),
+          axis.ticks.y = element_blank(),
+          axis.line.x = element_line(color = "black")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  a + b
+  ggsave(filename = paste0("5_",i,"_rank_target_all.png"),
+         width = 7,
+         height = 5,
+         units = "in",
+         dpi = 600)
+  
+  # Normal LR target
+  rankNet(cellchat, 
+          mode = "comparison",
+          measure = "weight",
+          sources.use = NULL,
+          targets.use = i, 
+          slot.name = "net",
+          stacked = F,
+          do.stat = T, paired.test = F,
+          color.use = c("steelblue", "tomato")) +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  ggsave(filename = paste0("5_",i,"_rank_LR_target.png"),
+         width = 5,
+         height = 5, 
+         units = "in", 
+         dpi = 600)
+  
+  # Stacked LR target
+  rankNet(cellchat, 
+          mode = "comparison",
+          measure = "weight",
+          sources.use = NULL,
+          targets.use = i, 
+          slot.name = "net",
+          stacked = T,
+          do.stat = T, paired.test = F,
+          color.use = c("steelblue", "tomato")) +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  ggsave(filename = paste0("5_",i,"_rank_LR_target_stacked.png"),
+         width = 5,
+         height = 5, 
+         units = "in", 
+         dpi = 600)
+  
+  # Normal + stacked LR target
+  a <- rankNet(cellchat, 
+               mode = "comparison",
+               measure = "weight",
+               slot.name = "net",
+               sources.use = NULL,
+               targets.use = i,
+               stacked = F,
+               do.stat = T, paired.test = F,
+               color.use = c("steelblue", "tomato")) + NoLegend() +
+    theme(text = element_text(face = "bold")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  b <- rankNet(cellchat, 
+               mode = "comparison",
+               measure = "weight",
+               slot.name = "net",
+               sources.use = NULL,
+               targets.use = i,
+               stacked = T,
+               do.stat = T, paired.test = F,
+               color.use = c("steelblue", "tomato"), ) +
+    theme(text = element_text(face = "bold"),
+          axis.text.y = element_blank(),
+          axis.ticks.y = element_blank(),
+          axis.line.x = element_line(color = "black")) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)))
+  
+  a + b
+  ggsave(filename = paste0("5_",i,"_rank_LR_target_all.png"),
+         width = 7,
+         height = 5,
+         units = "in",
+         dpi = 600)
+}
+
+# Define the index for comparison between two objects in the list
+i <- 1
+
+# Combine the pathways from the two objects being compared
+pathway.union <- union(object.list[[i]]@netP$pathways, 
+                       object.list[[i+1]]@netP$pathways)
+
+# Generate heatmap for outgoing signaling pattern for the two objects
+ht1 <- netAnalysis_signalingRole_heatmap(object.list[[i]],
+                                         pattern = "outgoing",
+                                         signaling = pathway.union,
+                                         title = names(object.list)[i],
+                                         width = 5,
+                                         height = 9)
+
+
+ht2 <- netAnalysis_signalingRole_heatmap(object.list[[i+1]],
+                                         pattern = "outgoing",
+                                         signaling = pathway.union,
+                                         title = names(object.list)[i+1],
+                                         width = 5,
+                                         height = 9)
+# Save the outgoing signaling pattern heatmap as a PNG file
+png(filename= "6_outgoing_sign_pattern.png",
+    width = 7,
+    height = 5,
+    units = "in",
+    res = 600)
+
+draw(ht1 + ht2,
+     ht_gap = unit(0.5, "cm"))
+
+dev.off()
+
+
+# Generate heatmap for incoming signaling pattern
+ht1 <- netAnalysis_signalingRole_heatmap(object.list[[i]],
+                                        pattern = "incoming", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i], 
+                                        width = 5, 
+                                        height = 9, 
+                                        color.heatmap = "GnBu")
+
+
+ht2 <- netAnalysis_signalingRole_heatmap(object.list[[i+1]], 
+                                        pattern = "incoming", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i+1], 
+                                        width = 5, 
+                                        height = 9, 
+                                        color.heatmap = "GnBu")
+
+# Save the incoming signaling pattern heatmap as a PNG file
+png(filename = "6_incoming_sign_pattern.png", 
+    width = 7, 
+    height = 5, 
+    units = "in", 
+    res = 600)
+
+draw(ht1 + ht2,
+     ht_gap = unit(0.5, "cm"))
+
+dev.off()
+
+# Generate heatmap for overall signaling pattern
+ht1 <- netAnalysis_signalingRole_heatmap(object.list[[i]],
+                                        pattern = "all", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i], 
+                                        width = 5, 
+                                        height = 9, 
+                                        color.heatmap = "OrRd")
+
+ht2 <- netAnalysis_signalingRole_heatmap(object.list[[i+1]], 
+                                        pattern = "all", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i+1], 
+                                        width = 5, 
+                                        height = 9, 
+                                        color.heatmap = "OrRd")
+
+# Save the overall signaling pattern heatmap as a PNG file
+png(filename = "6_overall_sign_pattern.png", 
+    width = 7, 
+    height = 5, 
+    units = "in", 
+    res = 600)
+
+draw(ht1 + ht2, 
+     ht_gap = unit(0.5, "cm"))
+
+dev.off()
+
+# Set factor levels for treatment categories
+cellchat@meta$treatment <- factor(cellchat@meta$treatment, 
+                                             levels = c("PBS", "BEVA"))
+
+# Loop through all pathways to plot gene expression data
+for (i in pathway.union) {
+  
+  # Attempt to plot dot plot and save as PNG
+  try({
+    plotGeneExpression(cellchat,
+                       signaling = i,
+                       split.by = "treatment",
+                       type = "dot", assay = "SCT",
+                       color.use = c("PBS" = "blue", "BEVA" = "blue"))
+    
+    ggsave(filename = paste0("7_", i, "_gene_expression_dot.png"),
+           width = 8, 
+           height = 4, 
+           units = 'in', 
+           dpi = 600)
+  }, silent = TRUE)
+  
+  # Attempt to plot violin plot and save as PNG
+  try({
+    plotGeneExpression(cellchat,
+                       signaling = i,
+                       split.by = "treatment",
+                       type = "violin", assay = "SCT",
+                       color.use = c("PBS" = "steelblue", "BEVA" = "tomato"),
+                       pt.size = 0.1)
+    
+    ggsave(filename = paste0("7_", i, "_gene_expression_violin.png"), 
+           width = 6, 
+           height = 6, 
+           units = 'in', 
+           dpi = 600)
+  }, silent = TRUE)
+}
+
+set.seed(123)
+# Compute pairwise functional network similarity
+cellchat <- computeNetSimilarityPairwise(cellchat,
+                                         type = "functional")
+
+set.seed(123)
+# Perform dimensionality reduction (embedding) on the functional similarity network
+cellchat <- netEmbedding(cellchat,
+                         type = "functional", umap.method = "uwot")
+
+set.seed(123)
+# Cluster the functional signaling networks based on their similarities
+cellchat <- netClustering(cellchat,
+                          type = "functional")
+
+set.seed(123)
+# Visualize the functional network embedding with UMAP
+netVisual_embeddingPairwise(cellchat,
+                            type = "functional",
+                            label.size = 3.5,
+                            color.use = c("steelblue",
+                                          "tomato",
+                                          "lightseagreen",
+                                          "mediumvioletred"))
+
+ggsave(filename = "8_functional_similarity.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+# Zoomed-in version of the functional similarity plot
+netVisual_embeddingPairwiseZoomIn(cellchat,
+                                  type = "functional",
+                                  nCol = 2,
+                                  color.use = c("steelblue",
+                                                "tomato",
+                                                "lightseagreen",
+                                                "mediumvioletred"))
+
+ggsave(filename = "8_functional_similarity_zoom.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+set.seed(123)
+# Compute pairwise structural network similarity
+cellchat <- computeNetSimilarityPairwise(cellchat,
+                                         type = "structural")
+
+set.seed(123)
+# Perform dimensionality reduction (embedding) on the structural similarity network
+cellchat <- netEmbedding(cellchat,
+                         type = "structural", umap.method = "uwot")
+
+set.seed(123)
+# Cluster the structural signaling networks based on their similarities
+cellchat <- netClustering(cellchat,
+                          type = "structural")
+
+set.seed(123)
+# Visualize the structural network embedding with UMAP
+netVisual_embeddingPairwise(cellchat,
+                            type = "structural",
+                            label.size = 3.5,
+                            color.use = c("steelblue",
+                                          "tomato",
+                                          "lightseagreen",
+                                          "mediumvioletred",
+                                          "goldenrod"))
+
+ggsave(filename= "8_structural_similarity.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)
+
+# Zoomed-in version of the structural similarity plot
+netVisual_embeddingPairwiseZoomIn(cellchat,
+                                  type = "structural",
+                                  nCol = 2,
+                                  color.use = c("steelblue",
+                                                "tomato",
+                                                "lightseagreen",
+                                                "mediumvioletred",
+                                                "goldenrod"))
+
+ggsave(filename = "8_structural_similarity_zoom.png",
+       width = 7,
+       height = 5,
+       units = 'in',
+       dpi = 600)  
+
+
+# Rank the signaling pathways based on their functional similarity
+rankSimilarity(cellchat,
+               type = "functional") + 
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename= "8_rank_functional_similarity.png",
+       width = 3,
+       height = 3,
+       units = 'in',
+       dpi = 600)  
+
+# Rank the signaling pathways based on their structural similarity
+rankSimilarity(cellchat,
+               type = "structural") + 
+  scale_y_continuous(expand = expansion(mult = c(0, 0)))
+
+ggsave(filename= "8_rank_structural_similarity.png",
+       width = 3,
+       height = 3,
+       units = 'in',
+       dpi = 600)  
+
+# Saves the processed CellChat object (cellchat) to an .rds file
+saveRDS(cellchat, file = "cellchat.rds")
+
+# ------------------------------------------------------------------------------------------------ #
+# ------------------------------------------------------------------------------------------------ #
+# --------------------------------------------- THE END ------------------------------------------ #
+# ------------------------------------------------------------------------------------------------ #
+# ------------------------------------------------------------------------------------------------ #
