@@ -1,0 +1,564 @@
+
+
+# --- Set up ------------------------------------------------------------------
+
+## Load Packages
+library(Seurat)
+library(ggplot2)
+library(tidyr)
+library(dplyr)
+library(purrr)
+library(harmony)
+library(findPC)
+library(rrrSingleCellUtils)
+library(clustree)
+library(WebGestaltR)
+library(sctransform)
+library(openxlsx)
+library(writexl)
+library(patchwork)
+
+output_folder <- "~/Desktop/tams1dpi_final"
+
+custom_colors_qc <- c(
+  "steelblue",      # blue
+  "tomato",         # red
+  "goldenrod",      # gold
+  "seagreen",       # green
+  "darkorchid",     # purple
+  "sienna",         # brown
+  "deeppink",       # magenta
+  "dodgerblue",     # light blue
+  "orange",         # orange
+  "darkslategray",  # dark gray/teal
+  "coral",          # coral
+  "mediumseagreen", # medium sea green
+  "slateblue",      # slate blue
+  "tomato3",        # darker tomato red
+  "khaki",          # khaki
+  "orchid",         # orchid
+  "turquoise",      # turquoise
+  "firebrick",      # firebrick red
+  "darkgoldenrod",  # dark goldenrod
+  "cadetblue"       # cadet blue
+)
+custom_colors <- brewer.pal(name = "Set3", n = 12)[3:12]
+# --- Data loading ------------------------------------------------------------
+
+## Human alignments
+setwd("~/Documents/Universidade/MGMB/Tese/Analysis/Data/Bevacizumab/tams1dpi/s025-s034_human/raw_count_tables/poisson_corrected")
+
+folder_names <- dir()
+sample_names_human <- paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_human", sep = "")
+barcodes_well_nr <- read.table("~/Documents/Universidade/MGMB/Tese/Analysis/Data/position_of_cells_on_plate.tsv", header = T)
+rownames(barcodes_well_nr) <- barcodes_well_nr$Sequence
+
+for(i in 1:length(folder_names)){
+  expression_matrix <- ReadMtx(mtx = paste(folder_names[i],"/matrix.mtx", sep=""), features = paste(folder_names[i],"/features.tsv", sep=""), cells = paste(folder_names[i], "/barcodes.tsv", sep = ""))
+  ercc_genes <- grep("^ERCC-", rownames(expression_matrix), value = TRUE)
+  expression_matrix <- expression_matrix[-(which(rownames(expression_matrix) %in% ercc_genes)),]
+  seurat_object <- CreateSeuratObject(counts = expression_matrix, project=sample_names_human[i])
+  seurat_object <- AddMetaData(seurat_object, barcodes_well_nr[colnames(seurat_object), c("Number", "wellID")], col.name = c("Well_Numb", "Well_ID"))
+  assign(sample_names_human[i], seurat_object)
+}
+
+## Zebrafish alignments
+setwd("~/Documents/Universidade/MGMB/Tese/Analysis/Data/Bevacizumab/tams1dpi/s025-s034-zebrafish/raw_count_tables/poisson_corrected")
+
+folder_names <- dir()
+sample_names_zebrafish <- paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_zebrafish", sep = "")
+rownames(barcodes_well_nr) <- barcodes_well_nr$Sequence
+
+for(i in 1:length(folder_names)){
+  expression_matrix <- ReadMtx(mtx = paste(folder_names[i],"/matrix.mtx", sep=""), features = paste(folder_names[i], "/features.tsv", sep = ""),cells = paste(folder_names[i], "/barcodes.tsv", sep = ""))
+  ercc_genes <- grep("^ERCC-", rownames(expression_matrix), value = TRUE)
+  expression_matrix <- expression_matrix[-(which(rownames(expression_matrix) %in% ercc_genes)),]
+  seurat_object <- CreateSeuratObject(counts = expression_matrix, project=sample_names_zebrafish[i])
+  seurat_object <- AddMetaData(seurat_object, barcodes_well_nr[colnames(seurat_object), c("Number", "wellID")], col.name = c("Well_Numb", "Well_ID"))
+  assign(sample_names_zebrafish[i], seurat_object)
+}
+
+## Separate DsRed and Unibased Sorting Data from plate s023
+
+cells_dsred <- c(1:188)
+cells_unbiased <- c(189:384)
+
+# Human dsred
+s023_human_dsred <- s023_human[, s023_human$Well_Numb %in% cells_dsred]
+cat("s023_human_dsred:", ncol(s023_human_dsred), "cells\n")
+
+# Human unbiased
+s023_human_unbiased <- s023_human[, s023_human$Well_Numb %in% cells_unbiased]
+cat("s023_human_unbiased:", ncol(s023_human_unbiased), "cells\n")
+
+# Zebrafish dsred
+s023_zebrafish_dsred <- s023_zebrafish[, s023_zebrafish$Well_Numb %in% cells_dsred]
+cat("s023_zebrafish_dsred:", ncol(s023_zebrafish_dsred), "cells\n")
+
+# Zebrafish unbiased
+s023_zebrafish_unbiased <- s023_zebrafish[, s023_zebrafish$Well_Numb %in% cells_unbiased]
+cat("s023_zebrafish_unbiased:", ncol(s023_zebrafish_unbiased), "cells\n")
+
+# Set identities
+Idents(s023_human_dsred) <- "s023_human_dsred"
+s023_human_dsred$orig.ident <- "s023_human_dsred"
+
+Idents(s023_human_unbiased) <- "s023_human_unbiased"
+s023_human_unbiased$orig.ident <- "s023_human_unbiased"
+
+Idents(s023_zebrafish_dsred) <- "s023_zebrafish_dsred"
+s023_zebrafish_dsred$orig.ident <- "s023_zebrafish_dsred"
+
+Idents(s023_zebrafish_unbiased) <- "s023_zebrafish_unbiased"
+s023_zebrafish_unbiased$orig.ident <- "s023_zebrafish_unbiased"
+
+## Check cell identity
+data_per_plate <- cbind(paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_human", sep = ""),paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_zebrafish", sep=""))
+data_per_plate[1, ] <- c("s023_human_dsred", "s023_zebrafish_dsred")
+data_per_plate <- rbind(data_per_plate, c("s023_human_unbiased", "s023_zebrafish_unbiased"))
+
+for(i in 1:nrow(data_per_plate)){
+  print(data_per_plate[i,])
+  cur_humanData <- get(data_per_plate[i,1])
+  cur_zebrafishData <- get(data_per_plate[i,2])
+  cur_cellID <- assign_cell_ident(cur_humanData, cur_zebrafishData)
+  print(table(cur_cellID$cell_ident))
+  cur_humanData <- AddMetaData(cur_humanData, cur_cellID$cell_ident, col.name = "Cell_ID")   #create a column in metadata with the corresponding cell identity
+  cur_zebrafishData <- AddMetaData(cur_zebrafishData, cur_cellID$cell_ident, col.name = "Cell_ID")   #create a column in metadata with the corresponding cell identity
+  # add if and for zero cells create empty object
+  if(any(cur_cellID$cell_ident == "human")){
+    cur_humanData <- subset(cur_humanData, subset = Cell_ID == "human") 
+  }
+  if(any(cur_cellID$cell_ident == "zebrafish")){
+    cur_zebrafishData <- subset(cur_zebrafishData, subset = Cell_ID == "zebrafish")
+  }
+  if(all(cur_cellID$cell_ident == "human")){
+    print(paste("No zebrafish cells in sample", data_per_plate[i,2]))
+    cur_zebrafishData <- NA
+  }
+  if(all(cur_cellID$cell_ident == "zebrafish")){
+    print(paste("No human cells in sample", data_per_plate[i,1]))
+    cur_humanData <- NA
+  }
+  assign(data_per_plate[i,1],cur_humanData) 
+  assign(data_per_plate[i,2],cur_zebrafishData) 
+}
+
+## Merge data
+sample_names_zebrafish <- data_per_plate[,2]
+
+z_data <- merge(get(sample_names_zebrafish[1]), y = mget(sample_names_zebrafish[-1]), add.cell.ids = sample_names_zebrafish, project = "Zebrafish_scRNAseq")
+z_data 
+table(z_data$orig.ident) 
+z_data <- subset(z_data, !(Well_ID %in% c("O21", "O22", "O23", "O24", "P21", "P22", "P23", "P24")))
+
+z_data$custom_label <- factor(z_data$orig.ident,
+                              levels = c("s023_zebrafish_dsred", "s023_zebrafish_unbiased",
+                                         "s025_zebrafish", "s026_zebrafish", "s027_zebrafish",
+                                         "s028_zebrafish", "s029_zebrafish", "s030_zebrafish",
+                                         "s031_zebrafish", "s032_zebrafish"),
+                              labels = c("s023_dsred_PBS", "s023_unbiased_PBS", "s025_dsred_PBS",
+                                         "s026_unbiased_PBS", "s027_dsred_beva", "s028_unbiased_beva",
+                                         "s029_unbiased_PBS", "s030_dsred_PBS", "s031_unbiased_beva",
+                                         "s032_dsred_beva"))
+
+# --- Quality Control ---------------------------------------------------------
+
+setwd(output_folder)
+## Adding QC parameters to metadata
+z_data$percent.mt <- PercentageFeatureSet(z_data, pattern = "^mt-")
+z_data$novelty <- log10(z_data$nFeature_RNA) / log10(z_data$nCount_RNA)
+z_data$percent.ribo <- PercentageFeatureSet(z_data, pattern = "^rps|^rpl")
+z_data$percent.hb <- PercentageFeatureSet(z_data, pattern = "^hb|^ba")
+
+## QC thresholds
+mt_threshold = 20
+nFeature_threshold = 1000
+nCount_min = 1000
+novelty_threshold = 0.80
+
+samples <- SplitObject(z_data, split.by = "orig.ident")
+
+filtered_samples <- list()
+nCount_max_values <- numeric(length(samples))  # Pre-allocate a numeric vector
+
+# If your samples list has names, capture them
+sample_names <- names(samples)
+
+
+for (i in seq_along(samples)) {
+  current_sample <- samples[[i]]
+  
+  # Add QC metrics to metadata
+  nCount_max <- quantile(current_sample$nCount_RNA, 0.99)
+  
+  # Save nCount_max with the sample's name
+  nCount_max_values[i] <- nCount_max
+  
+  # Generate and save QC summary
+  qc_summary <- create_qc_summary(
+    seurat_obj = current_sample,
+    mt_threshold = mt_threshold,
+    nFeature_threshold = nFeature_threshold,
+    nCount_min = nCount_min,
+    nCount_max = nCount_max,
+    novelty_threshold = novelty_threshold
+  )
+  write_xlsx(qc_summary, paste0("qc_summary_", sample_names[i], ".xlsx"))
+  
+  # Subset based on QC thresholds
+  filtered_sample <- subset(
+    x = current_sample,
+    subset = (nCount_RNA > nCount_min) & 
+      (nCount_RNA < nCount_max) &
+      (nFeature_RNA > nFeature_threshold) & 
+      (novelty > novelty_threshold) & 
+      (percent.mt < mt_threshold)
+  )
+  
+  # Add filtered sample to the list with the original name
+  filtered_samples[[sample_names[i]]] <- filtered_sample
+}
+
+
+# Name the nCount_max_values vector
+names(nCount_max_values) <- sample_names
+print(nCount_max_values)
+# print(nCount_max_values)
+# s023_zebrafish_dsred          s025_zebrafish          s026_zebrafish          s027_zebrafish          s028_zebrafish 
+#            13731.564                7715.971               10795.100               11078.539                9617.761 
+# s029_zebrafish          s030_zebrafish          s031_zebrafish          s032_zebrafish s023_zebrafish_unbiased 
+#       8216.651                8766.538                8016.278                8323.233               10729.276 
+
+filtered_data <- merge(filtered_samples[[1]], y = filtered_samples[-1])
+
+
+z_data$status <- "Before QC"
+filtered_data$status <- "After QC"
+qc_data <- merge(z_data, y = filtered_data, add.cell.ids = c("Before", "After"))
+
+qc_data@meta.data$status <- factor(qc_data@meta.data$status, 
+                                   levels = c("Before QC", "After QC"))
+
+QC_barplots(qc_data) + scale_y_continuous(limits = c(0, 400), expand = expansion(mult = c(0, 0))) + scale_fill_manual(values = custom_colors_qc)
+ggsave("1_QC_cell_counts.tiff", device = "tiff", units = "cm", width = 45, height = 10, dpi = 600)
+
+
+QC_vlnplots_zf(qc_data, 
+            mt_threshold = mt_threshold,           
+            nFeature_threshold = nFeature_threshold,     
+            nCount_min = nCount_min,             
+            nCount_max = nCount_max,            
+            novelty_threshold = novelty_threshold)
+ggsave("1_QC_vlnplots.tiff", device = "tiff", units = "cm", width = 30, height = 30, dpi = 600)
+
+QC_scatterplots(qc_data, 
+                nCount_min = nCount_min,
+                nCount_max = NULL,
+                nFeature_threshold = nFeature_threshold)
+ggsave("1_QC_scatterplots.tiff", device = "tiff", units = "cm", width = 50, height = 10, dpi = 600)
+
+filtered_data$barcode <- rownames(filtered_data@meta.data)
+
+filtered_data <- subset(filtered_data, barcode != "s028_zebrafish_GAGTCTGT" & 
+                   barcode != "s031_zebrafish_GGGTTATG" & 
+                   barcode != "s032_zebrafish_AGGTAAAG")
+
+## Adding treatment status to metadata
+
+filtered_data$sorting <- factor(filtered_data$orig.ident,
+                                levels = c("s023_zebrafish_dsred", "s023_zebrafish_unbiased", 
+                                           "s025_zebrafish", "s026_zebrafish", "s027_zebrafish",
+                                           "s028_zebrafish", "s029_zebrafish", "s030_zebrafish",
+                                           "s031_zebrafish", "s032_zebrafish"),
+                                labels = c("dsred", "unbiased", "dsred",
+                                           "unbiased", "dsred", "unbiased",
+                                           "unbiased", "dsred", "unbiased",
+                                           "dsred"))
+
+filtered_data$treatment <- factor(filtered_data$orig.ident,
+                                  levels = c("s023_zebrafish_dsred", "s023_zebrafish_unbiased", 
+                                             "s025_zebrafish", "s026_zebrafish", "s027_zebrafish",
+                                             "s028_zebrafish", "s029_zebrafish", "s030_zebrafish",
+                                             "s031_zebrafish", "s032_zebrafish"),
+                                  labels = c("PBS", "PBS", "PBS",
+                                             "PBS", "BEVA", "BEVA",
+                                             "PBS", "PBS", "BEVA",
+                                             "BEVA"))
+filtered_joint_data <- JoinLayers(filtered_data)
+counts <- GetAssayData(filtered_joint_data, layer = "counts")
+keep_genes <- rowSums(counts > 0) >= 3
+filtered_data <- subset(filtered_data, features = names(keep_genes[keep_genes]))
+
+z_data_dsred <- subset(filtered_data, sorting == "dsred")
+z_data_unbiased <- subset(filtered_data, sorting == "unbiased")
+
+# --- Selecting Macrophages ---------------------------------------------------
+
+# Macrophage markers gene list
+m1_m2_daniocell <- c("mpeg1.1", "mfap4", "csf1ra", "lygl1", "cd83", "ccl34a.4", "marco")
+m1_lit <- c("tnfa", "tnfb", "il1b", "il6")
+m2_lit <- c("tgfb1a", "ccr2", "cxcr4b")
+microglia_daniocell <- c("ccl34b.1", "lgals3bpb", "havcr1")
+spic_daniocell <- c("grn2", "gm2a")
+macro_markers <- c(m1_m2_daniocell, m1_lit, m2_lit, microglia_daniocell, spic_daniocell)
+
+# Normalize data
+z_data_unbiased_split <- SplitObject(z_data_unbiased, split.by = "orig.ident")
+
+for (i in 1:length(z_data_unbiased_split)) {
+  z_data_unbiased_split[[i]] <- SCTransform(z_data_unbiased_split[[i]])
+}
+
+# Find integration features
+features <- SelectIntegrationFeatures(object.list = z_data_unbiased_split, nfeatures = 3000)
+
+# Merge the data
+z_data_unbiased <- merge(z_data_unbiased_split[[1]], z_data_unbiased_split[2:length(z_data_unbiased_split)])
+VariableFeatures(z_data_unbiased) <- features
+
+# PCA to identify components
+z_data_unbiased <- RunPCA(z_data_unbiased, assay= "SCT", npcs = 50)
+ElbowPlot(z_data_unbiased, ndims = 50)
+z_data_unbiased <- RunUMAP(z_data_unbiased, dims = 1:20, verbose = F)
+
+# Clustering
+z_data_unbiased <- FindNeighbors(z_data_unbiased, dims = 1:20, force.recalc = T, verbose = T, reduction = "pca")
+
+z_data_unbiased <- FindClusters(z_data_unbiased, verbose = T, resolution = 0.5)
+
+umap_unbiased <- DimPlot(z_data_unbiased, reduction = "umap", pt.size = 1.50, label = T, cols = custom_colors)
+
+# Check the expression of macrophage marker genes
+macro_mrks_unbiased <- print(DoHeatmap(z_data_unbiased, features = macro_markers, group.colors = custom_colors) +
+                               scale_fill_viridis_c())
+
+# Cluster 0 is macrophages
+unbiased_macros <- subset(z_data_unbiased, SCT_snn_res.0.5 == 0)
+
+####################################################################
+#   Cluster zebrafish DsRed+ data to select macrophage cells    ####
+####################################################################
+# Normalize data
+
+# Normalize data
+z_data_dsred_split <- SplitObject(z_data_dsred, split.by = "orig.ident")
+
+for (i in 1:length(z_data_dsred_split)) {
+  z_data_dsred_split[[i]] <- SCTransform(z_data_dsred_split[[i]])
+}
+
+# Find integration features
+features <- SelectIntegrationFeatures(object.list = z_data_dsred_split, nfeatures = 3000)
+
+# Merge the data
+z_data_dsred <- merge(z_data_dsred_split[[1]], z_data_dsred_split[2:length(z_data_dsred_split)])
+VariableFeatures(z_data_dsred) <- features
+
+# PCA to identify components
+z_data_dsred <- RunPCA(z_data_dsred, assay= "SCT", npcs = 50)
+ElbowPlot(z_data_dsred, ndims = 50)
+z_data_dsred <- RunUMAP(z_data_dsred, dims = 1:20, verbose = F)
+
+# Clustering
+z_data_dsred <- FindNeighbors(z_data_dsred, dims = 1:20, verbose = T, reduction = "pca")
+
+z_data_dsred <- FindClusters(z_data_dsred, verbose = T, resolution = 0.5)
+
+DimPlot(z_data_dsred, reduction = "umap", pt.size = 1.50, label = T, cols = custom_colors)
+
+# Check the expression of macrophage marker genes
+print(DoHeatmap(z_data_dsred, features = macro_markers, group.colors = custom_colors))
+
+z_data_dsred <- PrepSCTFindMarkers(z_data_dsred)
+
+# Get top cluster markers to inspect the identity of cluster 3 
+mk_clusters <- FindAllMarkers(z_data_dsred,
+                              assay= "SCT", test.use = "wilcox",
+                              logfc.threshold = 0.2, verbose = T)
+top15_cluster3 <- mk_clusters %>% group_by(cluster) %>% slice_max(n = 15, order_by = avg_log2FC)
+top15_cluster3 <- top15_cluster3[46:60,]
+
+
+print(DoHeatmap(z_data_dsred, features = c(top15_cluster3$gene, "mpeg1.1"), group.colors = custom_colors) + 
+        ggtitle("Cluster 3 TOP 15 Markers") + scale_fill_viridis_c())
+
+# Cluster 3 is neutrophils
+dsred_macros <- subset(z_data_dsred, SCT_snn_res.0.5 != 3)
+neutrophils <- subset(z_data_dsred, SCT_snn_res.0.5 == 3)
+
+
+# Get the macrophages IDs and subset them into a single object.
+macrophages_ids <- c(colnames(unbiased_macros), colnames(dsred_macros))
+macrophages <- filtered_data[,macrophages_ids]
+
+# --- Before regression -------------------------------------------------------
+
+## Cell cycle scoring
+
+# Normalize the counts
+data_phase <- NormalizeData(macrophages)
+
+# Load cell cycle markers
+cc.genes <- Seurat::cc.genes
+s.genes <- cc.genes$s.genes
+g2m.genes <- cc.genes$g2m.genes
+
+data_phase <- CellCycleScoring(data_phase, 
+                               g2m.features = g2m.genes, 
+                               s.features = s.genes)
+
+# Identify the most variable genes
+data_phase <- FindVariableFeatures(data_phase, 
+                                   selection.method = "vst",
+                                   nfeatures = 2000, 
+                                   verbose = FALSE)
+
+# Scale the counts
+data_phase <- ScaleData(data_phase)
+
+# Perform PCA
+data_phase <- RunPCA(data_phase)
+
+# Plot the PCA colored by cell cycle phase
+DimPlot(data_phase,
+        reduction = "pca",
+        group.by= "Phase",
+        split.by = "Phase", cols = custom_colors) + 
+  ggtitle("Cell Cycle Phase")
+ggsave("2_pca_phase_split.tiff", device = "tiff", units = "cm", width = 30, height = 10,  dpi = 600)
+
+DimPlot(data_phase,
+        reduction = "pca",
+        group.by= "Phase", cols = custom_colors) + 
+  ggtitle("Cell Cycle Phase")
+ggsave("2_pca_phase.tiff", device = "tiff", units = "cm", width = 10, height = 10,  dpi = 600)
+
+## Mitochondrial Ratio Quartils
+# Calculate quartiles of mitochondrial ratio
+mt_quartiles <- cut(data_phase$percent.mt, 
+                    breaks = quantile(data_phase$percent.mt, probs = seq(0, 1, 0.25), na.rm = TRUE), 
+                    labels = c("Q1", "Q2", "Q3", "Q4"), 
+                    include.lowest = TRUE)
+
+# Add quartile information to metadata
+data_phase$mt_quartile <- mt_quartiles
+
+# Plot PCA colored by mitochondrial quartiles
+DimPlot(data_phase, 
+        reduction = "pca", 
+        group.by = "mt_quartile",
+        split.by = "mt_quartile", cols = custom_colors) +
+  ggtitle("Mitochondrial Ratio")
+ggsave("2_pca_mt_split.tiff", device = "tiff", units = "cm", width = 40, height = 10,  dpi = 600)
+
+DimPlot(data_phase, 
+        reduction = "pca", 
+        group.by = "mt_quartile", cols = custom_colors) + 
+  ggtitle("Mitochondrial Ratio")
+ggsave("2_pca_mt.tiff", device = "tiff", units = "cm", width = 10, height = 10,  dpi = 600)
+
+# --- Normalization and Integration -------------------------------------------
+# Split seurat object by condition and perform cell cycle scoring and SCT on all samples
+split_data <- SplitObject(macrophages, split.by = "orig.ident")
+
+for (i in 1:length(split_data)) {
+  split_data[[i]] <- NormalizeData(split_data[[i]], verbose = TRUE)
+  split_data[[i]] <- CellCycleScoring(split_data[[i]], g2m.features = g2m.genes, s.features = s.genes)
+  split_data[[i]]$CC.Difference <- split_data[[i]]$S.Score - split_data[[i]]$G2M.Score
+  split_data[[i]] <- SCTransform(split_data[[i]],
+                                 vars.to.regress = "CC.Difference",
+                                 seed.use = 1,
+                                 method="glmGamPoi",
+                                 vst.flavor = "v2",
+                                 return.only.var.genes = F)
+}
+
+# Find integration features
+features <- SelectIntegrationFeatures(object.list = split_data, nfeatures = 3000)
+
+# Merge the data
+merged_seurat <- merge(split_data[[1]], split_data[2:length(split_data)])
+VariableFeatures(merged_seurat) <- features
+# Run PCS
+merged_seurat <- RunPCA(merged_seurat, assay = "SCT")
+
+# Check elbow plot
+ElbowPlot(merged_seurat, ndims = 50, reduction = "pca")  
+ggsave("3_elbowplot.tiff", device = "tiff", units = "cm", width = 20, height = 10,  dpi = 600)
+
+elbow_plot(merged_seurat, "pca")
+ggsave("3_elbowplot_stats.tiff", device = "tiff", units = "cm", width = 25, height = 15,  dpi = 600)
+
+findPC(sdev = merged_seurat[["pca"]]@stdev, method = "all", figure = T, number = c(20, 30, 40, 50))
+ggsave("3_elbowplot_findPC.tiff", device = "tiff", units = "cm", width = 25, height = 15,  dpi = 600)
+
+# Run Harmony integration
+merged_seurat <- RunHarmony(merged_seurat, 
+                            group.by.vars = c("orig.ident", "sorting"),
+                            reduction.use = "pca",       
+                            assay.use = "SCT",           
+                            project.dim = TRUE)          
+
+# Visualize loadings
+VizDimLoadings(merged_seurat, dims = 1:20, reduction = "pca", balanced = TRUE, ncol = 5)
+ggsave("3_PCA_loadings.tiff", device = "tiff", units = "cm", width = 50, height = 50,  dpi = 600)
+
+# --- UMAP and Clustering ------------------------------------------------
+red = "harmony"
+ndims = 20
+resolutions <- seq(0.1, 1.5, 0.1)
+
+
+merged_seurat <- RunUMAP(merged_seurat, reduction = "harmony", dims = 1:ndims)
+merged_seurat <- FindNeighbors(merged_seurat, reduction = "harmony", dims = 1:ndims)
+
+for (res in resolutions) {
+  merged_seurat <- FindClusters(merged_seurat, resolution = res, verbose = FALSE)
+}
+
+plot_list <- list()
+for (res in resolutions) {
+  # Get the appropriate column name that stores the clustering results
+  res_col <- paste0("SCT_snn_res.", res)
+  
+  # Create the plot
+  p <- DimPlot(merged_seurat, 
+               reduction = "umap", 
+               group.by = res_col, 
+               label = TRUE,
+               cols = custom_colors) +
+    ggtitle(paste0("Resolution: ", res, 
+                   " (", length(unique(merged_seurat@meta.data[[res_col]])), " clusters)"))
+  
+  plot_list[[as.character(res)]] <- p
+}
+combined_plot <- wrap_plots(plot_list, ncol = 5)
+combined_plot
+ggsave("4_clustering_resolutions.tiff", device = "tiff", units = "cm", width = 40, height = 30, dpi = 600)
+
+clustree(merged_seurat, prefix = "SCT_snn_res.")
+ggsave("4_clustree_resolutions.tiff", device = "tiff", units = "cm", width = 15, height = 28 , dpi = 600)
+
+merged_seurat <- FindClusters(merged_seurat, resolution = 0.5)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "orig.ident", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_orig.tiff", device = "tiff", units = "cm", width = 15, height = 10 , dpi = 600)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_clusters.tiff", device = "tiff", units = "cm", width = 12, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "harmony", group.by = "seurat_clusters", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_pc_clusters.tiff", device = "tiff", units = "cm", width = 20, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", split.by = "treatment", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_clusters_treatment.tiff", device = "tiff", units = "cm", width = 20, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", split.by = "sorting", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_clusters_sorting.tiff", device = "tiff", units = "cm", width = 30, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "treatment", split.by = "sorting", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_treatment_sorting.tiff", device = "tiff", units = "cm", width = 30, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", split.by = "orig.ident", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_clusters_orig.tiff", device = "tiff", units = "cm", width = 50, height = 10, dpi = 600)
