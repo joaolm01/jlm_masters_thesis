@@ -1,0 +1,522 @@
+# --- Functions ---------------------------------------------------------------
+
+#### Assign cell identity based on the number of genes mapped against genomes ####
+
+assign_cell_ident <- function(h_plate, z_plate){
+  table <- data.frame(well_numb = rep(NA, length(h_plate$nFeature_RNA)),
+                      well_id = rep(NA, length(h_plate$nFeature_RNA)),
+                      h_count = rep(NA, length(h_plate$nFeature_RNA)), 
+                      z_count = rep(NA, length(h_plate$nFeature_RNA)), 
+                      cell_ident = rep(NA, length(h_plate$nFeature_RNA)))
+  #count_dif = rep(NA, length(h_plate$nFeature_RNA)),
+  #dif_id = rep(NA, length(h_plate$nFeature_RNA)))
+  for (i in 1:length(h_plate$nFeature_RNA)){
+    h_count = unname(h_plate$nFeature_RNA[i])
+    z_count = unname(z_plate$nFeature_RNA[i])
+    well_numb = unname(h_plate$Well_Numb[i])
+    well_id = unname(h_plate$Well_ID[i])
+    #count_dif = abs(h_count - z_count)
+    table$well_id[i] <- well_id
+    table$well_numb[i] <- well_numb
+    table$h_count[i] <- h_count
+    table$z_count[i] <- z_count
+    #table$count_dif[i] <- count_dif
+    if (h_count > z_count){
+      table$cell_ident[i] <- "human"
+    } else{
+      table$cell_ident[i] <- "zebrafish"
+    }
+    # if (h_count < nFeature_threshold & z_count < nFeature_threshold){
+    #   count_dif_id <- "NA" #these wells will be filtered
+    # }
+    # if (h_count > nFeature_threshold & z_count < nFeature_threshold){
+    #   count_dif_id <- "only_human"
+    # }
+    # if (h_count < nFeature_threshold & z_count > nFeature_threshold){
+    #   count_dif_id <- "only_zebrafish"
+    # }
+    # if (h_count > nFeature_threshold & z_count > nFeature_threshold & count_dif < 300){
+    #   count_dif_id <- "low"
+    # }
+    # if (h_count > nFeature_threshold & z_count > nFeature_threshold & count_dif > 300 & count_dif < 1000){
+    #   count_dif_id <- "mid"
+    # }
+    # if (h_count > nFeature_threshold & z_count > nFeature_threshold & count_dif > 1000){
+    #   count_dif_id <- "high"
+    # }
+    # if (count_dif_id == "low" | count_dif_id == "mid" | count_dif_id == "high"){
+    #   table$dif_id[i] = paste0(count_dif_id, "_", table$cell_ident[i]) 
+    # } else{
+    #   table$dif_id[i] = count_dif_id
+    # }
+  }
+  return(table)
+}
+
+#### Get quality control summary table ####
+create_qc_summary <- function(seurat_obj, mt_threshold, nFeature_threshold, 
+                              nCount_min, nCount_max, novelty_threshold) {
+  
+  # Get metadata
+  meta <- seurat_obj@meta.data
+  
+  # Get unique sample identifiers
+  samples <- unique(meta$orig.ident)
+  
+  # Initialize results dataframe
+  results <- data.frame(
+    orig.ident = character(),
+    initial_cells = integer(),
+    mt_lost = integer(),
+    nFeature_lost = integer(),
+    nCount_min_lost = integer(),
+    nCount_max_lost = integer(),
+    novelty_lost = integer(),
+    nFeature_nCount_combined_lost = integer(),
+    all_filters_combined_lost = integer(),
+    cells_retained = integer(),
+    percent_lost = numeric(),
+    percent_retained = numeric(),
+    stringsAsFactors = FALSE
+  )
+  
+  # Calculate statistics for each sample
+  for (sample in samples) {
+    sample_meta <- meta[meta$orig.ident == sample, ]
+    initial_count <- nrow(sample_meta)
+    
+    # Individual filters
+    mt_failed <- sum(sample_meta$percent.mt > mt_threshold)
+    nFeature_failed <- sum(sample_meta$nFeature_RNA < nFeature_threshold)
+    nCount_min_failed <- sum(sample_meta$nCount_RNA < nCount_min)
+    nCount_max_failed <- sum(sample_meta$nCount_RNA > nCount_max)
+    novelty_failed <- sum(sample_meta$novelty < novelty_threshold)
+    
+    # Combined nFeature and nCount filter
+    nFeature_nCount_combined_lost <- sum(sample_meta$nFeature_RNA < nFeature_threshold | 
+                                           sample_meta$nCount_RNA < nCount_min | 
+                                           sample_meta$nCount_RNA > nCount_max)
+    
+    # All filters combined
+    all_filters_failed <- sum(sample_meta$percent.mt > mt_threshold | 
+                                sample_meta$nFeature_RNA < nFeature_threshold | 
+                                sample_meta$nCount_RNA < nCount_min | 
+                                sample_meta$nCount_RNA > nCount_max | 
+                                sample_meta$novelty < novelty_threshold)
+    
+    # Cells retained
+    cells_retained <- initial_count - all_filters_failed
+    
+    # Percentages
+    percent_lost <- (all_filters_failed / initial_count) * 100
+    percent_retained <- (cells_retained / initial_count) * 100
+    
+    # Add to results
+    results <- rbind(results, data.frame(
+      orig.ident = sample,
+      initial_cells = initial_count,
+      mt_lost = mt_failed,
+      nFeature_lost = nFeature_failed,
+      nCount_min_lost = nCount_min_failed,
+      nCount_max_lost = nCount_max_failed,
+      novelty_lost = novelty_failed,
+      nFeature_nCount_combined_lost = nFeature_nCount_combined_lost,
+      all_filters_combined_lost = all_filters_failed,
+      cells_retained = cells_retained,
+      percent_lost = percent_lost,
+      percent_retained = percent_retained
+    ))
+  }
+  
+  # Calculate totals
+  total_initial <- sum(results$initial_cells)
+  total_mt <- sum(results$mt_lost)
+  total_nFeature <- sum(results$nFeature_lost)
+  total_nCount_min <- sum(results$nCount_min_lost)
+  total_nCount_max <- sum(results$nCount_max_lost)
+  total_novelty <- sum(results$novelty_lost)
+  total_nFeature_nCount <- sum(results$nFeature_nCount_combined_lost)
+  total_all_filters <- sum(results$all_filters_combined_lost)
+  total_retained <- sum(results$cells_retained)
+  total_percent_lost <- (total_all_filters / total_initial) * 100
+  total_percent_retained <- (total_retained / total_initial) * 100
+  
+  # Add totals row
+  results <- rbind(results, data.frame(
+    orig.ident = "Total",
+    initial_cells = total_initial,
+    mt_lost = total_mt,
+    nFeature_lost = total_nFeature,
+    nCount_min_lost = total_nCount_min,
+    nCount_max_lost = total_nCount_max,
+    novelty_lost = total_novelty,
+    nFeature_nCount_combined_lost = total_nFeature_nCount,
+    all_filters_combined_lost = total_all_filters,
+    cells_retained = total_retained,
+    percent_lost = total_percent_lost,
+    percent_retained = total_percent_retained
+  ))
+  
+  return(results)
+}
+
+
+
+QC_barplots <- function(qc_data) {
+  # Function to create bar plots with the cell counts in all samples before and
+  # after quality control
+  
+  counts <- qc_data@meta.data %>%
+    group_by(orig.ident, status) %>%
+    summarise(n_cells = n(), .groups = "drop")
+  
+  # Ensure status is a factor with correct order
+  counts$status <- factor(counts$status, levels = c("Before QC", "After QC"))
+  
+  ggplot(counts, aes(x = status, y = n_cells, fill = orig.ident)) +
+    geom_bar(stat = "identity", color = "black", linewidth = 0.5) + theme_pubr() +
+    geom_text(aes(label = n_cells), vjust = 2, color = "white", fontface = "bold") +
+    facet_grid(~orig.ident) +
+    theme_classic() +
+    labs(title = NULL, x = NULL, y = "Cell (#)") +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1),
+      axis.title = element_text(color = "black"),
+      axis.text = element_text(color = "black"),
+      legend.position = "none"
+    ) + scale_y_continuous(expand = expansion(mult = c(0, 0)), limits = c(0 ,384))
+}
+
+QC_barplots_fixation <- function(qc_data) {
+  # Function to create bar plots with the cell counts in all samples before and
+  # after quality control
+  
+  counts <- qc_data@meta.data %>%
+    group_by(fixation, status) %>%
+    summarise(n_cells = n(), .groups = "drop")
+  
+  # Ensure status is a factor with correct order
+  counts$status <- factor(counts$status, levels = c("Before QC", "After QC"))
+  
+  ggplot(counts, aes(x = status, y = n_cells, fill = fixation)) +
+    geom_bar(stat = "identity", color = "black", linewidth = 0.5) + theme_pubr() +
+    geom_text(aes(label = n_cells), vjust = 2, color = "white", fontface = "bold") +
+    facet_grid(~fixation) +
+    theme_classic() +
+    labs(title = NULL, x = NULL, y = "Cell (#)") +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1),
+      axis.title = element_text(color = "black"),
+      axis.text = element_text(color = "black"),
+      legend.position = "none"
+    ) + scale_y_continuous(expand = expansion(mult = c(0, 0)), limits = c(0 ,384))
+}
+
+
+
+
+
+QC_vlnplots <- function(qc_data, mt_threshold, nFeature_threshold, nCount_min, nCount_max, novelty_threshold, custom_colors) {
+  # Function to create violin plots with all quality control metrics before and 
+  # after quality control
+  
+  p1 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+                features = "nCount_RNA", fill.by = "orig.ident", log = TRUE) & 
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    geom_hline(yintercept = c(nCount_min, nCount_max),
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("UMI (#)")  & scale_fill_manual(values = custom_colors) & ggtitle("UMI Distribution")
+  
+  p2 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+                features = "nFeature_RNA", fill.by = "orig.ident", log = TRUE) &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    geom_hline(yintercept = nFeature_threshold, 
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("Gene (#)")  & scale_fill_manual(values = custom_colors) & ggtitle("Gene Distribution")
+  
+  p3 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+                features = "novelty", fill.by = "orig.ident") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    geom_hline(yintercept = novelty_threshold,
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("log10(Genes)/log10(UMI)")  & scale_fill_manual(values = custom_colors) & ggtitle("Novelty Score")
+  
+  p4 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+                features = "percent.mt", fill.by = "orig.ident") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    geom_hline(yintercept = mt_threshold,
+               linetype = "dashed", color = "red") & NoLegend() &
+    xlab(NULL) & ylab("Mitochondrial Ratio (%)") & scale_fill_manual(values = custom_colors) & ggtitle("Mitochondrial Ratio")
+  
+  p5 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+                features = "percent.ribo", fill.by = "orig.ident") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    xlab(NULL) & ylab("Ribosomal Ratio (%)")  & NoLegend() & scale_fill_manual(values = custom_colors) & ggtitle("Ribosomal Ratio")
+  legend <- get_legend(p5 + RestoreLegend())
+  wrap_plots(p1, p2, p3, p4, ncol = 2)
+}
+
+QC_vlnplots_fixation <- function(qc_data, mt_threshold, nFeature_threshold, nCount_min, nCount_max, novelty_threshold, custom_colors) {
+  # Function to create violin plots with all quality control metrics before and 
+  # after quality control
+  
+  p1 <- VlnPlot(qc_data, group.by = "fixation",
+                features = "nCount_RNA", fill.by = "fixation", log = TRUE) &
+    geom_hline(yintercept = c(nCount_min, nCount_max),
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("UMI (#)")  & scale_fill_manual(values = custom_colors) & ggtitle("UMI Distribution") & 
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10))
+  
+  p2 <- VlnPlot(qc_data, group.by = "fixation",
+                features = "nFeature_RNA", fill.by = "fixation", log = TRUE) &
+    geom_hline(yintercept = nFeature_threshold,
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("Gene (#)")  & scale_fill_manual(values = custom_colors) & ggtitle("Gene Distribution") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10))
+  
+  p3 <- VlnPlot(qc_data, group.by = "fixation",
+                features = "novelty", fill.by = "fixation") &
+    geom_hline(yintercept = novelty_threshold,
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("log10(Genes)/log10(UMI)")  & scale_fill_manual(values = custom_colors) & ggtitle("Novelty Score") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10))
+  
+  p4 <- VlnPlot(qc_data, group.by = "fixation",
+                features = "percent.mt", fill.by = "orig.ident") &
+    geom_hline(yintercept = mt_threshold,
+               linetype = "dashed", color = "red") &
+    xlab(NULL) & ylab("Mitochondrial Ratio (%)")  &  NoLegend() & scale_fill_manual(values = custom_colors) & ggtitle("Mitochondrial Ratio") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10))
+  
+  p5 <- VlnPlot(qc_data, group.by = "fixation",
+                features = "percent.ribo", fill.by = "fixation") &
+    xlab(NULL) & ylab("Ribosomal Ratio (%)")  & NoLegend() & scale_fill_manual(values = custom_colors) & ggtitle("Ribosomal Ratio") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10))
+  legend <- get_legend(p5 + RestoreLegend())
+  wrap_plots(p1, p2, p3, p4, p5, legend, nrow = 1)
+}
+
+
+
+QC_vlnplots_fixation2 <- function(qc_data, mt_threshold, nFeature_threshold, nCount_min, nCount_max, novelty_threshold, custom_colors) {
+  # Function to create violin plots with all quality control metrics before and 
+  # after quality control
+  
+  p1 <- VlnPlot(qc_data, group.by = "fixation", split.by = "status",
+                features = "nCount_RNA", fill.by = "fixation", log = TRUE) & 
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    geom_hline(yintercept = c(nCount_min, nCount_max),
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("UMI (#)")  & scale_fill_manual(values = custom_colors) & ggtitle("UMI Distribution")
+  
+  p2 <- VlnPlot(qc_data, group.by = "fixation", split.by = "status",
+                features = "nFeature_RNA", fill.by = "fixation", log = TRUE) &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    geom_hline(yintercept = nFeature_threshold, 
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("Gene (#)")  & scale_fill_manual(values = custom_colors) & ggtitle("Gene Distribution")
+  
+  p3 <- VlnPlot(qc_data, group.by = "fixation", split.by = "status",
+                features = "novelty", fill.by = "fixation") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    geom_hline(yintercept = novelty_threshold,
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("log10(Genes)/log10(UMI)")  & scale_fill_manual(values = custom_colors) & ggtitle("Novelty Score")
+  
+  p4 <- VlnPlot(qc_data, group.by = "fixation", split.by = "status",
+                features = "percent.mt", fill.by = "fixation") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    geom_hline(yintercept = mt_threshold,
+               linetype = "dashed", color = "red") & NoLegend() &
+    xlab(NULL) & ylab("Mitochondrial Ratio (%)") & scale_fill_manual(values = custom_colors) & ggtitle("Mitochondrial Ratio")
+  
+  p5 <- VlnPlot(qc_data, group.by = "fixation", split.by = "status",
+                features = "percent.ribo", fill.by = "fixation") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    xlab(NULL) & ylab("Ribosomal Ratio (%)")  & NoLegend() & scale_fill_manual(values = custom_colors) & ggtitle("Ribosomal Ratio")
+  legend <- get_legend(p5 + RestoreLegend())
+  wrap_plots(p1, p2, p3, p4, p5, legend, ncol = 2)
+}
+
+
+QC_vlnplots_zf <- function(qc_data, mt_threshold, nFeature_threshold, nCount_min, nCount_max, novelty_threshold, custom_colors) {
+  # Function to create violin plots with all quality control metrics before and 
+  # after quality control
+  
+  p1 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+                features = "nCount_RNA", fill.by = "orig.ident", log = TRUE) &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    geom_hline(yintercept = c(nCount_min, nCount_max),
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("UMI (#)") & scale_fill_manual(values = custom_colors) & ggtitle("UMI Distribution")
+  
+  p2 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+                features = "nFeature_RNA", fill.by = "orig.ident", log = TRUE) &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10))  &
+    geom_hline(yintercept = nFeature_threshold,
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("Gene (#)")  & scale_fill_manual(values = custom_colors) & ggtitle("Gene Distribution")
+  
+  p3 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+                features = "novelty", fill.by = "orig.ident") & 
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10))  &
+    geom_hline(yintercept = novelty_threshold,
+               linetype = "dashed", color = "red") &
+    NoLegend() & xlab(NULL) & ylab("log10(Genes)/log10(UMI)")  & scale_fill_manual(values = custom_colors) & ggtitle("Novelty Score")
+  
+  p4 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+                features = "percent.mt", fill.by = "orig.ident") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+    geom_hline(yintercept = mt_threshold,
+               linetype = "dashed", color = "red") &
+    xlab(NULL) & ylab("Mitochondrial Ratio (%)") & scale_fill_manual(values = custom_colors) & ggtitle("Mitochondrial Ratio")
+  
+  p5 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+                features = "percent.ribo", fill.by = "orig.ident") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10))  &
+    xlab(NULL) & ylab("Ribosomal Ratio (%)")  & NoLegend() & scale_fill_manual(values = custom_colors) & ggtitle("Ribosomal Ratio")
+  
+  p6 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+                features = "percent.hb", fill.by = "orig.ident") &
+    theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10))  &
+    xlab(NULL) & ylab("Hemoglobin Ratio (%)")  & scale_fill_manual(values = custom_colors) & ggtitle("Hemoglobin Ratio")
+  wrap_plots(p1, p2, p3, p4, ncol = 2)
+}
+
+QC_scatterplots <- function(qc_data, nCount_min, nCount_max, nFeature_threshold) {
+  # Function to create scatter plots of nCount_RNA by nFeature_RNA, colored by percent.mt,
+  # before and after quality control
+  
+  # Ensure status is a factor with correct order
+  qc_data@meta.data$status <- factor(qc_data@meta.data$status, 
+                                     levels = c("Before QC", "After QC"))
+  
+  ggplot(qc_data@meta.data, aes(x = nCount_RNA, y = nFeature_RNA, color = percent.mt)) + 
+    geom_point(alpha = 0.6, size = 0.8) + 
+    theme_bw() +
+    facet_grid(~orig.ident) +
+    scale_colour_gradientn(
+      colours = c("#2ECC40", "#FFFF00", "#FF4136")
+    ) +
+    #stat_smooth(method = "lm", se = FALSE, color = "black", linewidth = 0.4, alpha = 0.6) +
+    scale_x_log10() + 
+    scale_y_log10() + 
+    geom_vline(xintercept = c(nCount_min, nCount_max), linetype = "dashed", color = "black") +
+    geom_hline(yintercept = nFeature_threshold, linetype = "dashed", color = "black") +
+    labs(x = "UMI (#)", y = "Gene (#)", color = "Mitochondrial Ratio (%)") +
+    theme(
+      axis.title = element_text(color = "black"),
+      axis.text.x = element_text(angle = -45, hjust = 0),
+      axis.text = element_text(colour = "black"),
+      text = element_text(face = "bold"),
+      panel.grid.major = element_blank(),
+      panel.grid.minor = element_blank(),
+      strip.text = element_text(face = "bold"),
+      strip.background = element_rect(fill = "white", color = "black"),
+      legend.position = "top"
+    )
+  
+}
+
+QC_scatterplots_fixation <- function(qc_data, nCount_min, nCount_max, nFeature_threshold) {
+  # Function to create scatter plots of nCount_RNA by nFeature_RNA, colored by percent.mt,
+  # before and after quality control
+  
+  # Ensure status is a factor with correct order
+  qc_data@meta.data$status <- factor(qc_data@meta.data$status, 
+                                     levels = c("Before QC", "After QC"))
+  
+  ggplot(qc_data@meta.data, aes(x = nCount_RNA, y = nFeature_RNA, color = percent.mt)) + 
+    geom_point(alpha = 0.6, size = 0.5) + 
+    theme_bw() +
+    facet_grid(~ fixation) +  # Separate plot for each sample
+    scale_colour_gradient(low = "green", high = "red") +
+    #stat_smooth(method = "lm", se = FALSE, color = "black") +
+    scale_x_log10() + 
+    scale_y_log10() + 
+    geom_vline(xintercept = c(nCount_min, nCount_max), 
+               linetype = "dashed", color = "black") +
+    geom_hline(yintercept = nFeature_threshold, 
+               linetype = "dashed", color = "black") +
+    labs(x = "UMI (#)", 
+         y = "Gene (#)", 
+         color = "Mitochondrial Ratio (%)") +
+    theme(plot.title = element_text(hjust = 0.5, face = "bold", size = 14),
+          axis.text.x = element_text(angle = -45, hjust = 0),
+          axis.text = element_text(colour = "black"),
+          text = element_text(face = "plain", colour = "black"),
+          panel.grid.major = element_blank(),
+          panel.grid.minor = element_blank(),
+          strip.text = element_text(face = "bold"),
+          strip.background = element_rect(fill = "white", color = "black"),
+          legend.position = "top") 
+}
+
+elbow_plot <- function(data, reduction) {
+  # Determine percent of variation associated with each PC
+  pct <- data[[reduction]]@stdev / sum(data[[reduction]]@stdev) * 100
+  
+  # Calculate cumulative percents for each PC
+  cumu <- cumsum(pct)
+  
+  # Cut-off 1 (co1):
+  # The point at which both conditions are met:
+  # - The cumulative variance is greater than 90%.
+  # - The variance explained by the individual PC is less than 5%.
+  # This ensures that enough PCs are included to explain at least 90% of the
+  # total variance, and any additional PCs contribute minimally on their own.
+  co1 <- which(cumu > 90 & pct < 5)[1]
+  
+  # Cut-off 2 (co2):
+  # - The last PC where the percent change in variance between consecutive PCs is
+  # greater than 0.1%.
+  # - This metric helps identify the point where additional PCs start contributing
+  # negligible new information.
+  # Determine the difference between variation of PC and subsequent PC.
+  # co2 is the last point where change of % of variation is more than 0.1%.
+  co2 <- sort(which((pct[1:length(pct) - 1] - pct[2:length(pct)]) > 0.1), decreasing = T)[1] + 1
+  
+  # Principal Components Selected
+  # Minimum of the two calculation
+  pcs <- min(co1, co2)
+  
+  # Create a dataframe with values
+  plot_df <- data.frame(pct = pct, 
+                        cumu = cumu, 
+                        rank = 1:length(pct))
+  
+  # Elbow plot to visualize 
+  ggplot(plot_df, aes(x = cumu, y = pct, label = rank, color = rank <= pcs)) +
+    geom_point(size = 3) +
+    geom_text(vjust = -1, size = 3) +  
+    geom_vline(xintercept = 90, color = "black", linetype = "dashed", linewidth = 0.5) + 
+    geom_hline(yintercept = min(pct[pct > 5]), color = "black", linetype = "dashed", linewidth = 0.5) +
+    scale_color_manual(values = c("FALSE" = "tomato", "TRUE" = "green3"),  
+                       labels = c("FALSE" = "Not Selected", "TRUE" = "Selected")) +
+    labs(
+      title = "Elbowplot for PCA",
+      x = "Cumulative Percentage of Variance Explained",
+      y = "Percentage of Variance Explained",
+      color = "Principal Components"
+    ) +
+    theme_classic() +
+    theme(
+      legend.position = "top",
+      plot.title = element_text(hjust = 0.5, face = "bold"),
+    )
+}
+
+# Function to get leading edge DEGs for a single cluster
+get_leading_edge_degs <- function(gsea_df, deg_df) {
+  deg_genes <- deg_df$gene
+  res <- lapply(seq_len(nrow(gsea_df)), function(i) {
+    leading_edge_genes <- unlist(strsplit(gsea_df$userId[i], ";"))
+    overlap <- leading_edge_genes[leading_edge_genes %in% deg_genes]
+    data.frame(
+      geneSet = gsea_df$geneSet[i],
+      decription = gsea_df$description[i],
+      leadingEdgeDEGs = paste(overlap, collapse = ", ")
+    )
+  })
+  do.call(rbind, res)
+}
