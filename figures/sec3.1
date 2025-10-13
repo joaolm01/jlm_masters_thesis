@@ -1,0 +1,263 @@
+library(ggplot2)
+library(dplyr)   
+library(scales)  
+library(GGally) 
+library(ggplotify)
+load("~/Desktop/RESULTS/fixation/fixation.RData")
+setwd("~/Desktop/figures")
+#Fig1
+
+
+custom_colors <- brewer.pal(name = "Set3", n = 12)
+
+
+ggsave("vegfa_fix_cluster.tiff", device = "tiff", units = "cm", width = 23, height = 20, dpi = 600, bg = "white")
+#Fig2
+
+p1 <- QC_barplots_fixation(qc_data) +
+  scale_y_continuous(limits = c(0, 400), expand = expansion(mult = c(0, 0))) +
+  scale_fill_manual(values = custom_colors[c(4,5,6)]) +
+  theme(strip.background = element_blank(),  # Remove boxes around top labels
+        strip.text = element_text(face = "bold"))
+
+p2 <- QC_vlnplots_fixation(h_data, 
+                           mt_threshold = mt_threshold,           
+                           nFeature_threshold = nFeature_threshold,     
+                           nCount_min = nCount_min,             
+                           nCount_max = NULL,            
+                           novelty_threshold = novelty_threshold,custom_colors = custom_colors[c(4,5,6)]
+)
+
+
+as.ggplot(p1, scale = 0.9)
+
+fig2 <- ggarrange(NA, p2, as.ggplot(p1, scale = 0.85), ncol = 1, heights = c(0.5, 1, 0.9), labels = c("A", "B", "C"))
+ggsave(plot = fig2, "fig2.tiff", device = "tiff", units = "cm", width = 23, height = 23, dpi = 600, bg = "white")
+
+library(ggpubr)
+library(cowplot)
+
+# Wrap p1 to control width and centering
+p1_wrapped <- ggdraw() +
+  draw_plot(p1, x = 0.15, width = 0.6, height = 1)  # adjust x and width for centering
+
+# Combine with NA spacer and p2
+fig2 <- ggarrange(
+  NA,               # empty spacer
+  p2,               # full-width plot
+  p1_wrapped,       # narrower, centered plot
+  ncol = 1,
+  heights = c(0.9, 1, 0.9),
+  labels = c("A", "B", "C"),
+  font.label = list(size = 14, face = "bold")
+)
+
+# Save
+ggsave(plot = fig2, "fig2.tiff", device = "tiff", units = "cm",
+       width = 23, height = 23, dpi = 600, bg = "white")
+
+
+
+
+
+
+# Fig3
+umap_fixation <- DimPlot(merged_seurat,
+                         reduction = "umap",
+                         group.by = "seurat_clusters",
+                         split.by = "fixation",
+                         cols = custom_colors[c(4,5,6)],
+                         ncol = 3, pt.size = 1.5, alpha = 0.8) + ggtitle(NULL) + 
+  theme_pubr(legend = "right") + 
+  theme(strip.background = element_blank(),  # Remove boxes around top labels
+        strip.text = element_text(face = "bold"))
+ggsave("umap_fixation.tiff", device = "tiff", units = "cm", width = 24, height = 12, dpi = 600)
+
+
+
+
+
+new_clusters <- data.frame(table(merged_seurat$seurat_clusters, merged_seurat$fixation))
+colnames(new_clusters) <- c("Cluster","Fixation", "Frequency")
+new_clusters <- new_clusters %>%
+  group_by(Fixation) %>%
+  mutate(Proportion = Frequency / sum(Frequency))
+# Prepare data with cumulative positions for stacked bars
+new_clusters <- new_clusters %>%
+  arrange(Fixation, desc(Cluster)) %>%  # Ensure consistent stacking order if needed
+  group_by(Fixation) %>%
+  mutate(
+    cumulative = cumsum(Proportion),              # Top of each section
+    cumulative_prev = lag(cumulative, default = 0),  # Bottom of each section
+    middle = cumulative_prev + Proportion / 2     # Middle for pointing (unused now but kept for reference)
+  ) %>%
+  ungroup()
+
+# Filter small clusters (e.g., <5%)
+small_clusters <- new_clusters %>% filter(Proportion < 0.05)
+
+# Define significance annotations with staggered heights, consistent sizes, variable fontface, and adjusted label positions
+# Bars: LIVE (x=1), ACME (x=2), METOH (x=3) — verify levels(new_clusters$Fixation) matches this order
+# Heights: Increasing y for each to distinguish comparisons
+# Sizes: Uniform 4 for all
+# Fontface: Plain for "ns" to make it subtler, bold for stars
+# Label y: Lower for stars, higher for "ns"
+annotations <- data.frame(
+  x1 = c(1, 1, 2),          # Start x for each line
+  x2 = c(2, 3, 3),          # End x for each line
+  y = c(1.00, 1.05, 1.10),  # Staggered base y above 100%
+  label = c("***", "ns", "**"),  # Significance labels from p-values
+  label_size = c(5, 3, 5),   # Consistent size
+  label_face = c("bold", "plain", "bold"),  # Variable fontface for subtlety
+  label_y = c(1.03, 1.095, 1.13)  # Adjusted: lower for stars, higher for "ns"
+)
+
+cluster_bars <- ggplot(new_clusters, aes(fill = Cluster, y = Frequency, x = Fixation)) + 
+  geom_bar(position = "fill", stat = "identity") +
+  
+  # Labels for larger clusters (inside)
+  geom_text(
+    data = new_clusters %>% filter(Proportion >= 0.05),
+    aes(label = percent(Proportion, accuracy = 0.1)),
+    position = position_fill(vjust = 0.5),
+    size = 4,
+    color = "white",
+    fontface = "bold"
+  ) +
+  
+  # Labels for small clusters (higher above section, in white, same size)
+  geom_text(
+    data = small_clusters,
+    aes(label = percent(Proportion, accuracy = 0.1), y = cumulative + 0.04),  # Position for height
+    size = 4,  # Matched to others
+    color = "white",
+    fontface = "bold",
+    hjust = 0.5  # Center horizontally
+  ) +
+  
+  # Pointing lines for small clusters (white, thin, starting at bottom of label to top of section)
+  geom_segment(
+    data = small_clusters,
+    aes(x = Fixation, xend = Fixation, y = cumulative + 0.02, yend = cumulative),  # Start below label, end at section top
+    color = "white",
+    size = 0.3  # Thin for subtlety
+  ) +
+  
+  # Simple horizontal lines for significance at staggered heights
+  geom_segment(
+    data = annotations,
+    aes(x = x1, xend = x2, y = y + 0.02, yend = y + 0.02),  # Horizontal line above base y
+    color = "black",
+    size = 0.3,
+    inherit.aes = FALSE
+  ) +
+  
+  # Significance labels above lines at staggered heights, with consistent sizes and variable fontface
+  geom_text(
+    data = annotations,
+    aes(x = (x1 + x2) / 2, y = label_y, label = label),  # Use adjusted label_y
+    size = annotations$label_size,  # Uniform size outside aes
+    color = "black",
+    fontface = annotations$label_face,  # Apply variable fontface
+    inherit.aes = FALSE,
+    show.legend = FALSE
+  ) +
+  
+  scale_fill_manual(values = custom_colors[c(4,5,6)], name = "Cluster") +
+  scale_y_continuous(
+    labels = percent_format(accuracy = 1),
+    n.breaks = 2,
+    expand = expansion(mult = c(0, 0))  # No expansion
+  ) +
+  coord_cartesian(ylim = c(0, 1), clip = "off") +  # Fix axis to 0-100%, allow annotations outside
+  labs(
+    x = NULL,
+    y = "Proportion of Cells"
+  ) +
+  theme_pubr() +
+  theme(
+    legend.position = "right",
+    axis.text.y = element_text(color = "black", face = "plain"),
+    axis.text.x = element_text(color = "black", face = "bold", size = 10),
+    panel.grid = element_blank(),
+    panel.background = element_rect(fill = "white", colour = "white"),
+    plot.background = element_rect(fill = "white", colour = "white"),
+    plot.margin = unit(c(3, 1, 1, 1), "lines")  # Top margin for annotation space
+  )
+
+cluster_bars
+ggsave("clusters_freq.tiff", device = "tiff", units = "cm", width = 10, height = 12, dpi = 600)
+
+
+
+# 1. Calcular média da expressão normalizada por fixação
+avg_expr <- AverageExpression(
+  merged_seurat, 
+  group.by = "fixation", 
+  slot = "data"
+)$RNA
+
+# 2. Filtrar genes com expressão em pelo menos uma condição
+avg_expr <- avg_expr[rowSums(avg_expr) > 0, ]
+
+# 3. Converter para data.frame
+avg_expr_df <- as.data.frame(avg_expr)
+
+correlation <- ggpairs(
+  avg_expr_df,
+  upper = list(continuous = wrap("cor", size = 3, colour = "black")),  # <- correlação preta
+  lower = list(continuous = wrap("points", alpha = 1, size = 0.1)),
+  diag = list(continuous = wrap("densityDiag"))
+) + theme_bw() +
+  theme(
+    panel.grid = element_blank(),
+    strip.background = element_rect(fill = "white", color = "black", size = 0.8)
+  )
+ggsave("5_fixation_correlation.tiff",correlation, device = "tiff", units = "cm", width = 10, height = 10,  dpi = 600)
+
+scaled_correlation <- as.ggplot(ggmatrix_gtable(correlation), scale = 1.02)
+
+
+
+fig3 <- ggarrange(umap_fixation,
+          ggarrange(cluster_bars,
+                    scaled_correlation,
+                    ncol = 2,
+                    widths = c(1.9, 2),
+                    labels = c("B", "C")),
+          ncol = 1,heights = c(1.5, 2),
+          labels = c("A", ""))
+
+ggsave("fig3.tiff",fig3, device = "tiff", units = "cm", width = 23.4, height = 21,  dpi = 600, bg = "white")
+
+
+
+
+
+
+fig3.1 <- umap_fixation + cluster_bars + scaled_correlation +
+  plot_layout(
+    design = "
+   AAAAA
+   BBCCC
+    ",
+    guides = 'keep', ncol = 2, heights = c(1.5, 2),
+  ) +
+  plot_annotation(tag_levels = "A") &
+  theme(plot.tag = element_text(face = "bold"))
+ggsave("fig3.1.tiff",plot = fig3.1, device = "tiff", units = "cm", width = 23.4, height = 21, dpi = 600, bg = "white")
+
+sfig2 <- DotPlot(merged_seurat, features = c("VEGFA", "NRP1", "NRP2"), scale = F, cols = c("white", "#E25858"), dot.scale = 12) + coord_flip()
+ggsave("sfig2.tiff",plot = sfig2, device = "tiff", units = "cm", width = 15, height = 10, dpi = 600, bg = "white")
+
+
+qc_data$fixation <- factor(qc_data$fixation,
+                           levels = c("LIVE", "ACME", "METOH"))
+QC_vlnplots_fixation2(qc_data, 
+                           mt_threshold = mt_threshold,           
+                           nFeature_threshold = nFeature_threshold,     
+                           nCount_min = nCount_min,             
+                           nCount_max = NULL,            
+                           novelty_threshold = novelty_threshold,custom_colors = custom_colors[c(4,5,6)]
+)
+ggsave("fixation_QC_BA.tiff", device = "tiff", units = "cm", width = 20, height = 15, dpi = 600, bg = "white")
