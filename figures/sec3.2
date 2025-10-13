@@ -1,0 +1,579 @@
+setwd("~/Desktop")
+library(RColorBrewer)
+load("~/Desktop/RESULTS/hs_integration/hs_integration.RData")
+# Your current levels
+current_levels <- c("s035_human", "s036_human", "s037_human", "s038_human", "s039_human", "s040_human", "s052_human", "s053_human")
+
+# Reorder to put last two first
+new_order <- c("s052_human", "s053_human", "s035_human", "s036_human", "s037_human", "s038_human", "s039_human", "s040_human")
+
+# Replace 'human' with '1dpi' for the first two, and '4dpi' for the rest
+new_names <- sapply(seq_along(new_order), function(i) {
+  if (i <= 2) {
+    sub("human", "1dpi", new_order[i])
+  } else {
+    sub("human", "4dpi", new_order[i])
+  }
+})
+
+qc_data$orig.ident <- factor(qc_data$orig.ident, levels = new_order)
+
+# Rename the levels with the new names
+levels(qc_data$orig.ident) <- new_names
+
+# Check the new levels
+levels(qc_data$orig.ident)
+# Vector of current levels in your desired order
+current_levels <- c(
+  "s052_1dpi", "s053_1dpi",
+  "s035_4dpi", "s036_4dpi", "s037_4dpi",
+  "s038_4dpi", "s039_4dpi", "s040_4dpi"
+)
+
+# Assign _pbs or _beva 
+new_names <- current_levels
+new_names[current_levels %in% c("s052_1dpi", "s035_4dpi", "s036_4dpi", "s037_4dpi")] <-
+  paste0(new_names[current_levels %in% c("s052_1dpi", "s035_4dpi", "s036_4dpi", "s037_4dpi")], "_pbs")
+new_names[!current_levels %in% c("s052_1dpi", "s035_4dpi", "s036_4dpi", "s037_4dpi")] <-
+  paste0(new_names[!current_levels %in% c("s052_1dpi", "s035_4dpi", "s036_4dpi", "s037_4dpi")], "_beva")
+
+# Set as factor levels in Seurat object's orig.ident
+qc_data$orig.ident <- factor(qc_data$orig.ident, levels = current_levels)
+levels(qc_data$orig.ident) <- new_names
+
+levels(qc_data$orig.ident)
+
+qc_data <- subset(qc_data, !(Well_ID %in% c("O21", "O22", "O23", "O24", "P21", "P22", "P23", "P24")))
+
+
+custom_colors <- brewer.pal(name = "Set3", n = 12)
+
+violinplot <- QC_vlnplots(qc_data, 
+                          mt_threshold = mt_threshold,           
+                          nFeature_threshold = nFeature_threshold,     
+                          nCount_min = nCount_min,             
+                          nCount_max = NULL,            
+                          novelty_threshold = novelty_threshold,
+                          custom_colors =  custom_colors[c(-1,-2,-3)])
+
+
+rb.plot1 <- VlnPlot(qc_data, group.by = "orig.ident", split.by = "status",
+              features = "percent.ribo", fill.by = "orig.ident") &
+  theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+  xlab(NULL) & ylab("Ribosomal Ratio (%)") & scale_fill_manual(values =  custom_colors[c(-1,-2,-3)]) & ggtitle("Ribosomal Ratio")
+custom_colors <- brewer.pal(name = "Set1", n = 12)
+
+
+
+custom_colors <- c(
+  "#FB8072",  # vermelho salmão
+  "#80B1D3",  # azul pastel
+  "#FDB462",  # laranja suave
+  "#B3DE69",  # verde-limão (limite do aceitável)
+  "#BC80BD",  # roxo médio
+  "#66C2A5",  # teal (substitui o verde água claro)
+  "#A6CEE3",  # azul claro médio
+  "#CAB2D6"   # lilás médio
+)
+
+
+
+QC_barplots <- function(qc_data) {
+  # Summarize counts per sample and QC status
+  counts <- qc_data@meta.data %>%
+    group_by(orig.ident, status) %>%
+    summarise(n_cells = n(), .groups = "drop")
+  
+  counts$status <- factor(counts$status, levels = c("Before QC", "After QC"))
+  
+  threshold <- 100  # Set threshold for low cell number
+  
+  ggplot(counts, aes(x = status, y = n_cells, fill = orig.ident)) +
+    geom_bar(stat = "identity", color = "black", linewidth = 0.5) +
+    theme_pubr() +
+    geom_text(
+      aes(
+        label = n_cells,
+        color = ifelse(n_cells <= threshold, "black", "white"),
+        vjust = ifelse(n_cells <= threshold, -0.5, 2)
+      ),
+      fontface = "bold"
+    ) +
+    scale_color_identity() +
+    facet_grid(~orig.ident) +
+    theme_classic() +
+    labs(title = NULL, x = NULL, y = "Cell (#)") +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1),
+      axis.title = element_text(color = "black"),
+      axis.text = element_text(color = "black"),
+      legend.position = "none"
+    ) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0)), limits = c(0, 384))
+}
+
+
+
+
+
+
+
+barplot <- QC_barplots(qc_data) +
+  scale_y_continuous(limits = c(0, 400), expand = expansion(mult = c(0, 0))) +
+  scale_fill_manual(values = custom_colors) +
+  theme(strip.background = element_blank(),  # Remove boxes around top labels
+        strip.text = element_text(face = "bold"))
+
+fig4 <- ggarrange(NULL,violinplot, ncol = 1, heights = c(0.75,1), labels = c("A", "B"))
+
+ggsave("fig4.tiff", plot = fig4, device = "tiff", units = "cm", width = 25, height = 25, dpi = 600, bg = "white")
+
+fig4s <- ggarrange(rb.plot1, barplot, ncol = 1, heights = c(1,1), labels = c("A", "B"))
+ggsave("fig4s.tiff", plot = fig4s, device = "tiff", units = "cm", width = 25, height = 15, dpi = 600, bg = "white")
+new_order <- c("1dpi PBS", "4dpi PBS", "1dpi BEVA", "4dpi BEVA") 
+levels(merged_seurat$condition)
+# Reorder factor levels
+merged_seurat$condition <- factor(merged_seurat$condition, levels = new_order)
+
+custom_colors <- brewer.pal(name = "Set3", n = 12)[c(4,5,6)]
+
+condition_plot <- DimPlot(merged_seurat,
+                         reduction = "umap",
+                         group.by = "seurat_clusters",
+                         split.by = "condition",
+                         cols = custom_colors,
+                         ncol = 2, pt.size = 1.5, alpha = 0.8) + ggtitle(NULL) + 
+  theme_pubr(legend = "right") + 
+  theme(strip.background = element_blank(),  # Remove boxes around top labels
+        strip.text = element_text(face = "bold")) + facet_wrap(~condition, labeller = as_labeller(c(
+          "1dpi PBS" = "1dpi PBS",
+          "1dpi BEVA" = "1dpi beva",
+          "4dpi PBS" = "4dpi PBS",
+          "4dpi BEVA" = "4dpi beva"
+        )))
+
+new_order <- c("1dpi PBS", "1dpi BEVA", "4dpi PBS", "4dpi BEVA")  # or whatever you want
+levels(merged_seurat$condition)
+# Reorder factor levels
+merged_seurat$condition <- factor(merged_seurat$condition, levels = new_order)
+new_clusters <- data.frame(table(merged_seurat$seurat_clusters, merged_seurat$condition))
+colnames(new_clusters) <- c("Cluster","Condition", "Frequency")
+# Define new order
+
+new_order <- c("1dpi PBS", "1dpi BEVA", "4dpi PBS", "4dpi BEVA")  # or whatever you want
+levels(merged_seurat$condition)
+# Reorder factor levels
+merged_seurat$condition <- factor(merged_seurat$condition, levels = new_order)
+new_clusters <- new_clusters %>%
+  group_by(Condition) %>%
+  mutate(Proportion = Frequency / sum(Frequency))
+
+
+n_clusters <- length(unique(new_clusters$Cluster))
+library(RColorBrewer)
+
+
+library(ggplot2)
+library(scales)
+library(dplyr)
+
+
+new_clusters <- new_clusters %>%
+  arrange(Condition, desc(Cluster)) %>%
+  group_by(Condition) %>%
+  mutate(
+    cumulative = cumsum(Proportion),
+    cumulative_prev = lag(cumulative, default = 0),
+    middle = cumulative_prev + Proportion / 2
+  ) %>%
+  ungroup()
+
+small_clusters <- new_clusters %>% filter(Proportion < 0.05)
+
+
+annotations <- data.frame(
+  x1 = c(1, 1, 3, 2),
+  x2 = c(2, 3, 4, 4),
+  y = c(1.00, 1.04, 1.09, 1.14),
+  label = c("ns", "*", "**", "***"),
+  label_size = c(3, 5, 5, 5),
+  label_face = c("plain", "bold", "bold", "bold"),
+  label_y = c(1.04, 1.07, 1.12, 1.17)
+)
+
+# Final Plot 
+cluster_bars <- ggplot(new_clusters, aes(fill = Cluster, y = Proportion, x = Condition)) + 
+  geom_bar(position = "fill", stat = "identity") +
+  
+  # Labels grandes (dentro)
+  geom_text(
+    data = new_clusters %>% filter(Proportion >= 0.05),
+    aes(label = percent(Proportion, accuracy = 0.1)),
+    position = position_fill(vjust = 0.5),
+    size = 4,
+    color = "white",
+    fontface = "bold"
+  ) +
+  
+  # Labels pequenos (fora)
+  geom_text(
+    data = small_clusters,
+    aes(label = percent(Proportion, accuracy = 0.1), y = cumulative + 0.04),
+    size = 4,
+    color = "white",
+    fontface = "bold",
+    hjust = 0.5
+  ) +
+  
+  # Linhas para pequenos clusters
+  geom_segment(
+    data = small_clusters,
+    aes(x = Condition, xend = Condition, y = cumulative + 0.02, yend = cumulative),
+    color = "white",
+    size = 0.3
+  ) +
+  
+  # Linhas horizontais (comparações)
+  geom_segment(
+    data = annotations,
+    aes(x = x1, xend = x2, y = y + 0.02, yend = y + 0.02),
+    color = "black",
+    size = 0.3,
+    inherit.aes = FALSE
+  ) +
+  
+  # Labels de significância
+  geom_text(
+    data = annotations,
+    aes(x = (x1 + x2) / 2, y = label_y, label = label),
+    size = annotations$label_size,
+    fontface = annotations$label_face,
+    inherit.aes = FALSE,
+    color = "black"
+  ) +
+  
+  scale_fill_manual(values = custom_colors, name = "Cluster") +
+  scale_y_continuous(
+    labels = percent_format(accuracy = 1),
+    n.breaks = 2,
+    expand = expansion(mult = c(0, 0))
+  ) +
+  coord_cartesian(ylim = c(0, 1), clip = "off") +
+  labs(
+    x = NULL,
+    y = "Proportion of Cells"
+  ) +
+  theme_pubr() +
+  theme(
+    legend.position = "right",
+    axis.text.y = element_text(color = "black"),
+    axis.text.x = element_text(color = "black", face = "bold", size = 10),
+    panel.grid = element_blank(),
+    panel.background = element_rect(fill = "white", colour = "white"),
+    plot.background = element_rect(fill = "white", colour = "white"),
+    plot.margin = unit(c(3, 1, 1, 1), "lines")
+  ) +
+  scale_x_discrete(labels = c(
+    "1dpi PBS" = "1dpi PBS",
+    "1dpi BEVA" = "1dpi beva",
+    "4dpi PBS" = "4dpi PBS",
+    "4dpi BEVA" = "4dpi beva"
+  ))
+
+cluster_bars
+
+ggsave("5_cluster_freq.tiff", device = "tiff", units = "cm", width = 15, height = 25,  dpi = 600)
+
+
+dotplot <- DotPlot(merged_seurat,
+        group.by = "seurat_clusters",
+        features = c("ATP5F1E","EEF1G", "UBB", "MIF",
+                     "CCNL2", "SMG1","NKTR" ,"SPG7" ,
+                     "JUN","NFKBIZ", "IL6", "ATF3" ),
+        cols = c("white", "#E25858"), scale = F) + coord_flip()
+
+
+library(RColorBrewer)
+
+
+library(ggplot2)
+library(scales)
+library(dplyr)
+library(ComplexHeatmap)
+library(circlize)
+
+
+
+
+
+
+
+kegg_cluster_pathways <- c(
+  "hsa03010", "hsa00190", "hsa03050", "hsa00480", "hsa00020", "hsa00010", "hsa01230", "hsa00062",
+  "hsa00030", "hsa04137", "hsa03040", "hsa04064", "hsa04668", "hsa04657", "hsa04010", "hsa04060",
+  "hsa04350", "hsa04630", "hsa04068"
+)
+
+# Combine all GSEA cluster results into one dataframe
+all_results <- bind_rows(
+  lapply(names(gsea_clusters), function(cluster) {
+    df <- gsea_clusters[[cluster]]
+    df$Cluster <- cluster
+    return(df)
+  })
+)
+
+# Filter for pathways of interest
+filtered_results <- all_results %>%
+  filter(geneSet %in% kegg_cluster_pathways)
+
+# NES matrix
+nes_matrix <- filtered_results %>%
+  select(description, Cluster, normalizedEnrichmentScore) %>%
+  pivot_wider(names_from = Cluster, values_from = normalizedEnrichmentScore) %>%
+  column_to_rownames("description") %>%
+  as.matrix()
+
+# FDR matrix for asterisks matrix
+fdr_matrix <- filtered_results %>%
+  select(description, Cluster, FDR) %>%
+  pivot_wider(names_from = Cluster, values_from = FDR) %>%
+  column_to_rownames("description") %>%
+  as.matrix()
+
+# Clean up any NA values
+nes_matrix[is.na(nes_matrix)] <- 0
+fdr_matrix[is.na(fdr_matrix)] <- 1
+colnames(nes_matrix) <- c("0", "1", "2")
+colnames(fdr_matrix) <- c("0", "1", "2")
+
+# Asterisk matrix
+asterisks <- matrix("", nrow = nrow(fdr_matrix), ncol = ncol(fdr_matrix),
+                    dimnames = dimnames(fdr_matrix))
+asterisks[fdr_matrix < 0.05]   <- "*"
+asterisks[fdr_matrix < 0.01]   <- "**"
+asterisks[fdr_matrix < 0.001]  <- "***"
+asterisks[fdr_matrix < 0.0001] <- "****"
+
+
+# Example vector with group/color for each column
+# Must be named with column names from nes_matrix
+column_group <- c("0", "1", "2")  # adjust to your case
+colnames(nes_matrix) <- column_group
+names(column_group) <- colnames(nes_matrix)
+
+# Assign a color to each group
+group_colors <- c("0" = custom_colors[1], "1" = custom_colors[2], "2" = custom_colors[3])
+
+top_ha <- HeatmapAnnotation(
+  Group = function(index) {
+    n <- length(index)
+    for (i in seq_along(index)) {
+      # cor da célula
+      grid.rect(
+        x = unit((i - 0.5) / n, "npc"),
+        y = unit(0.5, "npc"),
+        width = unit(1 / n, "npc"),
+        height = unit(1, "npc"),
+        gp = gpar(fill = group_colors[column_group[index[i]]], col = NA)
+      )
+
+      grid.text(
+        label = colnames(nes_matrix)[index[i]],
+        x = unit((i - 0.5) / n, "npc"),
+        y = unit(0.5, "npc"),
+        gp = gpar(col = "white", fontsize = 8, fontface = "bold")
+      )
+    }
+  },
+  annotation_height = unit(4, "mm"),
+  show_legend = FALSE, 
+  show_annotation_name = FALSE 
+  
+)
+
+# Heatmap
+ht <- Heatmap(
+  nes_matrix,
+  name = "NES",
+  col = col_fun,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  width = unit(25, "mm"),
+  row_names_gp = gpar(fontsize = 8),
+  show_column_names = FALSE, 
+  top_annotation = top_ha,
+  heatmap_legend_param = list(
+    legend_direction = "vertical",
+    labels_gp = gpar(fontsize = 5),
+    color_bar = "continuous",
+    title_position = "topleft"
+  ),
+  cell_fun = function(j, i, x, y, width, height, fill) {
+    sig <- asterisks[i, j]
+    if (!is.na(sig) && sig != "") {
+      grid.text(
+        sig,
+        x = x,
+        y = y - unit(0.7, "mm"),
+        gp = gpar(fontsize = 10),
+        just = "center"
+      )
+    }
+  }
+)
+
+
+
+library(patchwork)
+
+
+fig5.1 <- condition_plot + NoLegend() + cluster_bars + dotplot + as.grob(ht) +
+  plot_layout(
+    design = "
+   AAABBBB
+   CC#DDDD
+    ",
+    guides = 'keep', ncol = 2
+  ) +
+  plot_annotation(tag_levels = "A") &
+  theme(plot.tag = element_text(face = "bold"))
+ggsave("fig5.1.tiff",plot = fig5.1, device = "tiff", units = "cm", width = 27, height = 20, dpi = 600, bg = "white")
+ 
+
+library(ComplexHeatmap)
+library(circlize)
+
+# Data
+nes_matrix_t <- matrix(
+  c(1.750344294, 0.651434104, 0.861838472,
+    -1.986816321, 1.984026442, 1.91557765),
+  nrow = 3, byrow = FALSE,
+  dimnames = list(
+    c("Ribosome", "IL-17 signaling pathway", "TNF signaling pathway"),
+    c("1dpi", "4dpi")
+  )
+)
+
+fdr_matrix_t <- matrix(
+  c(0.287667708, 1, 1,
+    0.000483772, 0.022304176, 0.048431925),
+  nrow = 3, byrow = FALSE,
+  dimnames = dimnames(nes_matrix_t)
+)
+asterisks_t <- ifelse(fdr_matrix_t < 0.05, "*", "")
+
+column_group_t <- c("1dpi", "4dpi")
+names(column_group_t) <- colnames(nes_matrix_t)
+group_colors_t <- c("1dpi" = "#66C2A5", "4dpi" = "#FC8D62")
+
+col_fun_t <- colorRamp2(c(-2, 0, 2), c("#4F91C3", "white", "#E25858"))
+
+top_ha_t <- HeatmapAnnotation(
+  Group = function(index) {
+    n <- length(index)
+    for (i in seq_along(index)) {
+      grid.rect(
+        x = unit((i - 0.5) / n, "npc"),
+        y = unit(0.5, "npc"),
+        width = unit(1 / n, "npc"),
+        height = unit(1, "npc"),
+        gp = gpar(fill = group_colors_t[column_group_t[index[i]]], col = NA)
+      )
+      grid.text(
+        label = colnames(nes_matrix_t)[index[i]],
+        x = unit((i - 0.5) / n, "npc"),
+        y = unit(0.5, "npc"),
+        gp = gpar(col = "white", fontsize = 8, fontface = "bold")
+      )
+    }
+  },
+  annotation_height = unit(4, "mm"),
+  show_legend = FALSE,
+  show_annotation_name = FALSE
+)
+
+ht2 <- Heatmap(
+  nes_matrix_t,
+  name = "NES",
+  col = col_fun_t,
+  cluster_rows = F,
+  cluster_columns = FALSE,
+  width = unit(25, "mm"),
+  height = unit(25, "mm"),
+  row_names_gp = gpar(fontsize = 8),
+  show_column_names = FALSE,
+  top_annotation = top_ha_t,
+  heatmap_legend_param = list(
+    legend_direction = "vertical",
+    labels_gp = gpar(fontsize = 5),
+    color_bar = "continuous",
+    title_position = "topleft",
+    at = c(-2,0, 2)
+  ),
+  cell_fun = function(j, i, x, y, width, height, fill) {
+    sig <- asterisks_t[i, j]
+    if (!is.na(sig) && sig != "") {
+      grid.text(
+        sig,
+        x = x,
+        y = y - unit(0.7, "mm"),
+        gp = gpar(fontsize = 10),
+        just = "center"
+      )
+    }
+  }
+)
+
+
+ggsave("sfig3.tiff",plot = as.ggplot(ht2), device = "tiff", units = "cm", width = 10, height = 4, dpi = 600, bg = "white")
+grid.text(
+  "beva vs PBS",
+  x = unit(0.5, "npc"),  # centro horizontal da imagem
+  y = unit(1, "npc") + unit(3, "mm"),  # um pouco acima do topo
+  gp = gpar(fontsize = 10, fontface = "bold")
+)
+
+top10_dotplot <- DotPlot(merged_seurat, features = top10_clusters, group.by = "seurat_clusters", cols = c("white", "#E25858"), scale = F) + coord_flip()
+sfig3 <- top10_dotplot + as.ggplot(ht2) +
+  plot_layout(
+    design = "
+   ABB
+   ABB
+   A##
+   A##
+   A##
+   A##
+   A##
+    ",
+    guides = 'keep', ncol = 2
+  ) +
+  plot_annotation(tag_levels = "A") &
+  theme(plot.tag = element_text(face = "bold"))
+ggsave("sfig3.tiff",plot = sfig3, device = "tiff", units = "cm", width = 27, height = 20, dpi = 600, bg = "white")
+
+
+dot_1dpiT <- DotPlot(subset(merged_seurat, idents = c("1dpi BEVA", "1dpi PBS")),
+        features = top10_genes_list$Treatment_1dpi, cols = c("gray90", "#E25858"), scale = F)  + coord_flip() + scale_y_discrete(labels = c("1dpi BEVA" = "1dpi beva", "1dpi PBS" = "1dpi PBS"))
+
+# Treatment_4dpi
+dot_4dpiT <- DotPlot(subset(merged_seurat, idents = c("4dpi BEVA", "4dpi PBS")),
+        features = top10_genes_list$Treatment_4dpi, cols = c("gray90", "#E25858"), scale = F)  + coord_flip() + scale_y_discrete(labels = c("4dpi BEVA" = "4dpi beva", "4dpi PBS" = "4dpi PBS"))
+
+sfig3 <- top10_dotplot +dot_1dpiT + dot_4dpiT +as.grob(ht2) +
+  plot_layout(
+    design = "
+   AB
+   AB
+   AC
+   AC
+   AC
+   AC
+   AD
+    ",
+    guides = 'keep', ncol = 2
+  ) +
+  plot_annotation(tag_levels = "A") &
+  theme(plot.tag = element_text(face = "bold"))
+ggsave("sfig3.tiff",plot = sfig3, device = "tiff", units = "cm", width = 30, height = 20, dpi = 600, bg = "white")
+
