@@ -1,0 +1,834 @@
+# --- Set up ------------------------------------------------------------------
+# load("~/Desktop/RESULTS/hs_integration/hs_integration.RData")
+## Load Packages
+library(Seurat)
+library(ggplot2)
+library(tidyr)
+library(dplyr)
+library(purrr)
+library(harmony)
+library(findPC)
+library(rrrSingleCellUtils)
+library(clustree)
+library(WebGestaltR)
+library(sctransform)
+library(openxlsx)
+library(writexl)
+library(patchwork)
+library(MAST)
+library(cowplot)
+library(RColorBrewer)
+library(scales)
+library(ggpubr)
+
+output_folder <- "~/Desktop/hs_integration"
+
+custom_colors <- c(
+  "steelblue",      # blue
+  "tomato",         # red
+  "goldenrod",      # gold
+  "seagreen",       # green
+  "darkorchid",     # purple
+  "sienna",         # brown
+  "deeppink",       # magenta
+  "dodgerblue",     # light blue
+  "orange",         # orange
+  "darkslategray",  # dark gray/teal
+  "coral",          # coral
+  "mediumseagreen", # medium sea green
+  "slateblue",      # slate blue
+  "tomato3",        # darker tomato red
+  "khaki",          # khaki
+  "orchid",         # orchid
+  "turquoise",      # turquoise
+  "firebrick",      # firebrick red
+  "darkgoldenrod",  # dark goldenrod
+  "cadetblue"       # cadet blue
+)
+
+custom_colors <- brewer.pal(name = "Set3", n = 12)
+  
+
+# --- Data loading ------------------------------------------------------------
+
+## Human alignments
+
+dir <- "~/Documents/Universidade/MGMB/Tese/Analysis/Data/Bevacizumab/hs_integration/human/raw_count_tables/poisson_corrected"
+setwd(dir)
+
+folder_names <- dir() # get all the folder_names
+sample_names_human <- paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_human", sep="") #create the names of the samples
+barcodes_well_nr <- read.table("~/Documents/Universidade/MGMB/Tese/Analysis/Data/position_of_cells_on_plate.tsv", header=T) # get the matrix with wellID for each barcode
+rownames(barcodes_well_nr) <- barcodes_well_nr$Sequence
+
+for(i in 1:length(folder_names)){
+  expression_matrix <- ReadMtx(mtx = paste(folder_names[i],"/matrix.mtx", sep=""), features = paste(folder_names[i],"/features.tsv", sep=""),cells = paste(folder_names[i],"/barcodes.tsv", sep=""))
+  ercc_genes <- grep("^ERCC-", rownames(expression_matrix), value = TRUE)
+  expression_matrix <- expression_matrix[-(which(rownames(expression_matrix) %in% ercc_genes)),]
+  seurat_object <- CreateSeuratObject(counts = expression_matrix, project=sample_names_human[i])
+  seurat_object <- AddMetaData(seurat_object, barcodes_well_nr[colnames(seurat_object), c("Number", "wellID")], col.name = c("Well_Numb", "Well_ID"))
+  assign(sample_names_human[i], seurat_object)
+}
+
+
+## Zebrafish alignments
+dir <- "~/Documents/Universidade/MGMB/Tese/Analysis/Data/Bevacizumab/hs_integration/zebrafish/raw_count_tables/poisson_corrected"
+setwd(dir)
+
+folder_names <- dir() # get all the folder_names
+sample_names_zebrafish <- paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_zebrafish", sep="") #create the names of the samples
+
+for(i in 1:length(folder_names)){
+  expression_matrix <- ReadMtx(mtx = paste(folder_names[i],"/matrix.mtx", sep=""), features = paste(folder_names[i],"/features.tsv", sep=""),cells = paste(folder_names[i],"/barcodes.tsv", sep=""))
+  ercc_genes <- grep("^ERCC-", rownames(expression_matrix), value = TRUE)
+  expression_matrix <- expression_matrix[-(which(rownames(expression_matrix) %in% ercc_genes)),]
+  seurat_object <- CreateSeuratObject(counts = expression_matrix, project=sample_names_zebrafish[i])
+  seurat_object <- AddMetaData(seurat_object, barcodes_well_nr[colnames(seurat_object), c("Number", "wellID")], col.name = c("Well_Numb", "Well_ID"))
+  assign(sample_names_zebrafish[i], seurat_object)
+}
+## Check cell identity
+
+data_per_plate <- cbind(paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_human", sep=""),paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_zebrafish", sep=""))
+
+for(i in 1:nrow(data_per_plate)){
+  print(data_per_plate[i,])
+  cur_humanData <- get(data_per_plate[i,1])
+  cur_zebrafishData <- get(data_per_plate[i,2])
+  cur_cellID <- assign_cell_ident(cur_humanData, cur_zebrafishData)
+  print(table(cur_cellID$cell_ident))
+  cur_humanData <- AddMetaData(cur_humanData, cur_cellID$cell_ident, col.name = "Cell_ID")   #create a column in metadata with the corresponding cell identity
+  cur_zebrafishData <- AddMetaData(cur_zebrafishData, cur_cellID$cell_ident, col.name = "Cell_ID")   #create a column in metadata with the corresponding cell identity
+
+  if(any(cur_cellID$cell_ident == "human")){
+    cur_humanData <- subset(cur_humanData, subset = Cell_ID == "human") 
+  }
+  if(any(cur_cellID$cell_ident == "zebrafish")){
+    cur_zebrafishData <- subset(cur_zebrafishData, subset = Cell_ID == "zebrafish")
+  }
+  if(all(cur_cellID$cell_ident == "human")){
+    print(paste("No zebrafish cells in sample", data_per_plate[i,2]))
+    cur_zebrafishData <- NA
+  }
+  if(all(cur_cellID$cell_ident == "zebrafish")){
+    print(paste("No human cells in sample", data_per_plate[i,1]))
+    cur_humanData <- NA
+  }
+  assign(data_per_plate[i,1],cur_humanData) 
+  assign(data_per_plate[i,2],cur_zebrafishData) 
+}
+
+# Merge human data #
+sample_names_human <- data_per_plate[,1]
+
+h_data <- merge(get(sample_names_human[1]), y = mget(sample_names_human[-1]), add.cell.ids = sample_names_human, project = "Human_scRNAseq")
+h_data
+table(h_data$orig.ident) #make sure all objects were merged 
+
+h_data$treatment <- factor(h_data$orig.ident, levels = c("s035_human", "s036_human", "s037_human",
+                                                         "s038_human", "s039_human", "s040_human",
+                                                         "s052_human", "s053_human"),
+                                  labels = c("PBS", "PBS", "PBS", 
+                                             "BEVA", "BEVA", "BEVA", 
+                                             "PBS", "BEVA"))
+
+h_data$time <- factor(h_data$orig.ident, levels = c("s035_human", "s036_human", "s037_human",
+                                                    "s038_human", "s039_human", "s040_human",
+                                                    "s052_human", "s053_human"),
+                             labels = c("4dpi", "4dpi", "4dpi", 
+                                        "4dpi", "4dpi", "4dpi",
+                                        "1dpi", "1dpi"))
+
+# Remove negative control wells
+h_data <- subset(h_data, !(Well_ID %in% c("O21", "O22", "O23", "O24", "P21", "P22", "P23", "P24")))
+
+# --- Quality control ---------------------------------------------------------
+setwd(output_folder)
+
+
+## Adding QC parameters to metadata
+h_data$percent.mt <- PercentageFeatureSet(h_data, pattern = "^MT-")
+h_data$percent.ribo <- PercentageFeatureSet(h_data, pattern = "^RP[SL]")
+h_data$novelty <- log10(h_data$nFeature_RNA) / log10(h_data$nCount_RNA)
+
+## QC thresholds
+mt_threshold = 20
+nFeature_threshold = 300
+nCount_min = 500
+nCount_max = NULL
+novelty_threshold = 0.80
+
+samples <- SplitObject(h_data, split.by = "orig.ident")
+
+filtered_samples <- list()
+nCount_max_values <- numeric(length(samples))  # Pre-allocate a numeric vector
+
+# If your samples list has names, capture them
+sample_names <- names(samples)
+
+
+for (i in seq_along(samples)) {
+  current_sample <- samples[[i]]
+  
+  # Add QC metrics to metadata
+  nCount_max <- quantile(current_sample$nCount_RNA, 0.99)
+  
+  # Save nCount_max with the sample's name
+  nCount_max_values[i] <- nCount_max
+  
+  # Generate and save QC summary
+  qc_summary <- create_qc_summary(
+    seurat_obj = current_sample,
+    mt_threshold = mt_threshold,
+    nFeature_threshold = nFeature_threshold,
+    nCount_min = nCount_min,
+    nCount_max = nCount_max,
+    novelty_threshold = novelty_threshold
+  )
+  write_xlsx(qc_summary, paste0("qc_summary_", sample_names[i], ".xlsx"))
+  
+  # Subset based on QC thresholds
+  filtered_sample <- subset(
+    x = current_sample,
+    subset = (nCount_RNA > nCount_min) & 
+      (nCount_RNA < nCount_max) &
+      (nFeature_RNA > nFeature_threshold) & 
+      (novelty > novelty_threshold) & 
+      (percent.mt < mt_threshold)
+  )
+  
+  # Add filtered sample to the list with the original name
+  filtered_samples[[sample_names[i]]] <- filtered_sample
+}
+
+
+# Name the nCount_max_values vector
+names(nCount_max_values) <- sample_names
+print(nCount_max_values)
+# print(nCount_max_values)
+# s035_human s036_human s037_human s038_human s039_human s040_human s052_human s053_human 
+#   16106.07   11546.88   14219.93   16988.27   11376.52   15915.40   35852.43   46379.60  
+
+filtered_data <- merge(filtered_samples[[1]], y = filtered_samples[-1])
+h_data$status <- "Before QC"
+filtered_data$status <- "After QC"
+qc_data <- merge(h_data, y = filtered_data, add.cell.ids = c("Before", "After"))
+
+qc_data@meta.data$status <- factor(qc_data@meta.data$status, 
+                                   levels = c("Before QC", "After QC"))
+
+barplot <- QC_barplots(qc_data) + scale_y_continuous(limits = c(0, 400), expand = expansion(mult = c(0, 0))) + scale_fill_manual(values = custom_colors)
+barplot
+ggsave("1_QC_cell_counts.tiff", device = "tiff", units = "cm", width = 30, height = 8, dpi = 600)
+
+
+violinplot <- QC_vlnplots(qc_data, 
+            mt_threshold = mt_threshold,           
+            nFeature_threshold = nFeature_threshold,     
+            nCount_min = nCount_min,             
+            nCount_max = NULL,            
+            novelty_threshold = novelty_threshold)
+violinplot
+ggsave("1_QC_vlnplots.tiff", device = "tiff", units = "cm", width = 25, height = 30, dpi = 600)
+
+scatterplot <- QC_scatterplots(h_data, 
+                nCount_min = nCount_min,
+                nCount_max = NULL,
+                nFeature_threshold = nFeature_threshold)
+scatterplot
+ggsave("1_QC_scatterplots.tiff", device = "tiff", units = "cm", width = 40, height = 6, dpi = 600)
+
+
+ggarrange(barplot, violinplot, scatterplot, ncol = 1, heights = c(0.35,1,0.4), labels = "AUTO" )
+ggsave("1_QC_grid.tiff", device = "tiff", units = "cm", width = 30, height = 40, dpi = 600)
+
+
+ plot_grid(barplot, scatterplot, labels = "AUTO", nrow = 2)
+ggsave("1_QC_grid.tiff", device = "tiff", units = "cm", width = 40, height = 15, dpi = 600)
+ filtered_joint_data <- JoinLayers(filtered_data)
+counts <- GetAssayData(filtered_joint_data, layer = "counts")
+keep_genes <- rowSums(counts > 0) >= 3
+filtered_data <- subset(filtered_data, features = names(keep_genes[keep_genes]))
+# --- Before regression -------------------------------------------------------
+
+## Cell cycle scoring
+
+# Normalize the counts
+data_phase <- NormalizeData(filtered_data)
+
+# Load cell cycle markers
+cc.genes <- Seurat::cc.genes
+s.genes <- cc.genes$s.genes
+g2m.genes <- cc.genes$g2m.genes
+
+data_phase <- CellCycleScoring(data_phase, 
+                               g2m.features = g2m.genes, 
+                               s.features = s.genes)
+
+# Identify the most variable genes
+data_phase <- FindVariableFeatures(data_phase, 
+                                   selection.method = "vst",
+                                   nfeatures = 2000, 
+                                   verbose = FALSE)
+
+# Scale the counts
+data_phase <- ScaleData(data_phase)
+
+# Perform PCA
+data_phase <- RunPCA(data_phase)
+
+# Plot the PCA colored by cell cycle phase
+DimPlot(data_phase,
+        reduction = "pca",
+        group.by= "Phase",
+        split.by = "Phase", cols = custom_colors) + 
+  ggtitle(NULL)
+ggsave("2_pca_phase_split.tiff", device = "tiff", units = "cm", width = 30, height = 10,  dpi = 600)
+
+DimPlot(data_phase,
+        reduction = "pca",
+        group.by= "Phase", cols = custom_colors, pt.size = 0.8) + 
+  ggtitle(NULL)
+ggsave("2_pca_phase.tiff", device = "tiff", units = "cm", width = 12, height = 10,  dpi = 600)
+
+DimPlot(data_phase,
+        reduction = "pca",
+        group.by= "Phase", split.by = "time", cols = custom_colors) + 
+  ggtitle(NULL)
+ggsave("2_pca_phase_time.tiff", device = "tiff", units = "cm", width = 20, height = 10,  dpi = 600)
+
+## Mitochondrial Ratio Quartils
+# Calculate quartiles of mitochondrial ratio
+mt_quartiles <- cut(data_phase$percent.mt, 
+                    breaks = quantile(data_phase$percent.mt, probs = seq(0, 1, 0.25), na.rm = TRUE), 
+                    labels = c("Q1", "Q2", "Q3", "Q4"), 
+                    include.lowest = TRUE)
+
+# Add quartile information to metadata
+data_phase$mt_quartile <- mt_quartiles
+
+# Plot PCA colored by mitochondrial quartiles
+DimPlot(data_phase, 
+        reduction = "pca", 
+        group.by = "mt_quartile",
+        split.by = "mt_quartile", cols = custom_colors) +
+  ggtitle(NULL)
+ggsave("2_pca_mt_split.tiff", device = "tiff", units = "cm", width = 40, height = 10,  dpi = 600)
+
+DimPlot(data_phase, 
+        reduction = "pca", 
+        group.by = "mt_quartile", cols = custom_colors) + 
+  ggtitle(NULL)
+ggsave("2_pca_mt.tiff", device = "tiff", units = "cm", width = 12, height = 10,  dpi = 600)
+
+
+DimPlot(data_phase, 
+        reduction = "pca", 
+        group.by = "mt_quartile", split.by = "time", cols = custom_colors) + 
+  ggtitle(NULL)
+ggsave("2_pca_mt_time.tiff", device = "tiff", units = "cm", width = 20, height = 10,  dpi = 600)
+
+# --- Normalization and Integration -------------------------------------------
+
+# Split seurat object by condition and perform cell cycle scoring and SCT on all samples
+split_data <- SplitObject(filtered_data, split.by = "orig.ident")
+
+for (i in 1:length(split_data)) {
+  split_data[[i]] <- NormalizeData(split_data[[i]], verbose = TRUE)
+  split_data[[i]] <- CellCycleScoring(split_data[[i]], g2m.features = g2m.genes, s.features = s.genes)
+  split_data[[i]]$CC.Difference <- split_data[[i]]$S.Score - split_data[[i]]$G2M.Score
+  split_data[[i]] <- SCTransform(split_data[[i]],
+                                 vars.to.regress = c("percent.mt", "CC.Difference"),
+                                 seed.use = 1,
+                                 method="glmGamPoi",
+                                 vst.flavor = "v2",
+                                 return.only.var.genes = F)
+}
+
+# Find integration features
+features <- SelectIntegrationFeatures(object.list = split_data, nfeatures = 3000)
+
+# Merge the data
+merged_seurat <- merge(split_data[[1]], split_data[2:length(split_data)], )
+VariableFeatures(merged_seurat) <- features
+# Run PCS
+merged_seurat <- RunPCA(merged_seurat, assay = "SCT")
+
+# Check elbow plot
+ElbowPlot(merged_seurat, ndims = 50, reduction = "pca")  
+ggsave("3_elbowplot.tiff", device = "tiff", units = "cm", width = 20, height = 10,  dpi = 600)
+
+elbow_plot(merged_seurat, "pca")
+ggsave("3_elbowplot_stats.tiff", device = "tiff", units = "cm", width = 25, height = 15,  dpi = 600)
+
+findPC(sdev = merged_seurat[["pca"]]@stdev, method = "all", figure = T, number = c(20, 30, 40, 50))
+ggsave("3_elbowplot_findPC.tiff", device = "tiff", units = "cm", width = 25, height = 15,  dpi = 600)
+
+# Run Harmony integration
+merged_seurat <- RunHarmony(merged_seurat, 
+                            group.by.vars = "orig.ident",
+                            reduction.use = "pca",       
+                            assay.use = "SCT",           
+                            project.dim = TRUE)          
+
+# Visualize loadings
+VizDimLoadings(merged_seurat, dims = 1:20, reduction = "pca", balanced = TRUE, ncol = 5)
+ggsave("3_PCA_loadings.tiff", device = "tiff", units = "cm", width = 50, height = 50,  dpi = 600)
+
+# --- UMAP and Clustering ------------------------------------------------
+
+red = "harmony"
+ndims = 20
+resolutions <- seq(0.1, 1.5, 0.1)
+
+merged_seurat <- RunUMAP(merged_seurat, reduction = red, dims = 1:ndims)
+merged_seurat <- RunTSNE(merged_seurat, reduction = red, dims = 1:ndims)
+merged_seurat <- FindNeighbors(merged_seurat, reduction = red, dims = 1:ndims)
+
+for (res in resolutions) {
+  merged_seurat <- FindClusters(merged_seurat, resolution = res, verbose = FALSE)
+}
+
+plot_list <- list()
+for (res in resolutions) {
+  # Get the appropriate column name that stores the clustering results
+  res_col <- paste0("SCT_snn_res.", res)
+  
+  # Create the plot
+  p <- DimPlot(merged_seurat, 
+               reduction = "umap", 
+               group.by = res_col, 
+               label = TRUE,
+               cols = custom_colors) +
+    ggtitle(paste0("Resolution: ", res, 
+                   " (", length(unique(merged_seurat@meta.data[[res_col]])), " clusters)"))
+  
+  plot_list[[as.character(res)]] <- p
+}
+combined_plot <- wrap_plots(plot_list, ncol = 5)
+combined_plot
+ggsave("4_clustering_resolutions.tiff", device = "tiff", units = "cm", width = 40, height = 30, dpi = 600)
+
+clustree(merged_seurat, prefix = "SCT_snn_res.")
+ggsave("4_clustree_resolutions.tiff", device = "tiff", units = "cm", width = 15, height = 28 , dpi = 600)
+
+merged_seurat <- FindClusters(merged_seurat, resolution = 0.3)
+
+merged_seurat$treatment <- factor(x = merged_seurat$treatment, levels = c("PBS", "BEVA"))
+merged_seurat$time <- factor(x = merged_seurat$time, levels = c("1dpi", "4dpi"))
+DimPlot(merged_seurat, reduction = "umap", group.by = "orig.ident", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_orig.tiff", device = "tiff", units = "cm", width = 15, height = 10 , dpi = 600)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_clusters.tiff", device = "tiff", units = "cm", width = 12, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "harmony", group.by = "seurat_clusters", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_pc_clusters.tiff", device = "tiff", units = "cm", width = 20, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", split.by = "treatment", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_clusters_treatment.tiff", device = "tiff", units = "cm", width = 20, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", split.by = "time", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_clusters_time.tiff", device = "tiff", units = "cm", width = 20, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "treatment", split.by = "time", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_treatment_time.tiff", device = "tiff", units = "cm", width = 20, height = 10, dpi = 600)
+
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", split.by = "orig.ident", cols = custom_colors, ncol = 4) + ggtitle(NULL)
+ggsave("4_umap_clusters_orig.tiff", device = "tiff", units = "cm", width = 40, height = 20, dpi = 600)
+
+merged_seurat$condition <- paste(merged_seurat$time, merged_seurat$treatment)
+merged_seurat$condition <- factor(merged_seurat$condition,
+                                  levels = c("1dpi PBS", "4dpi PBS",
+                                             "1dpi BEVA", "4dpi BEVA"))
+
+condition_plot <- DimPlot(merged_seurat, group.by = "seurat_clusters", split.by = "condition", ncol = 2, cols = custom_colors[c(4,5,6)], pt.size = 4, alpha = 0.8) + 
+  ggtitle(NULL) + NoLegend() + facet_wrap(~condition, labeller = as_labeller(c(
+    "1dpi PBS" = "1dpi PBS",
+    "1dpi BEVA" = "1dpi beva",
+    "4dpi PBS" = "4dpi PBS",
+    "4dpi BEVA" = "4dpi beva"
+  )))
+ggsave("4_umap_condition.tiff", device = "tiff", units = "cm", width = 20, height = 20, dpi = 600)
+
+DimPlot(merged_seurat, group.by = "seurat_clusters", split.by = "Phase", ncol = 3, cols = custom_colors) +ggtitle(NULL)
+ggsave("4_umap_clusters_phase.tiff", device = "tiff", units = "cm", width = 30, height = 10, dpi = 600)
+DimPlot(merged_seurat, group.by = "Phase", split.by = "condition", ncol = 2, cols = custom_colors) +ggtitle(NULL)
+ggsave("4_umap_condition_phase.tiff", device = "tiff", units = "cm", width = 20, height = 20, dpi = 600)
+# Cluster Frequencies ---------------------------------------------------------
+library(scales)
+new_clusters <- data.frame(table(merged_seurat$seurat_clusters, merged_seurat$condition))
+colnames(new_clusters) <- c("Cluster","Condition", "Frequency")
+
+new_clusters <- new_clusters %>%
+  group_by(Condition) %>%
+  mutate(Proportion = Frequency / sum(Frequency))
+
+
+n_clusters <- length(unique(new_clusters$Cluster))
+library(RColorBrewer)
+
+custom_colors <- brewer.pal(name = "Set2", n = 12)
+quartz()
+cluster_bars <- ggplot(new_clusters, aes(fill = Cluster, y = Proportion, x = Condition)) + 
+  geom_bar(position = "fill", stat = "identity") +
+  geom_text(
+    aes(label = percent(Proportion, accuracy = 0.1)),
+    position = position_fill(vjust = 0.5),
+    size = 5.5,
+    color = "white",
+    fontface = "bold"
+  ) +
+  scale_fill_manual(values = custom_colors[c(1,3,8)], name = "Cluster") +
+  scale_y_continuous(
+    labels = percent_format(accuracy = 1),n.breaks = 2,
+    expand = expansion(mult = c(0, 0))
+  ) +
+  labs(
+    x = NULL,
+    y = "Proportion of Cells", 
+  ) +
+  theme_classic(base_size = 14) +
+  theme(
+    legend.position = "right",
+    text = element_text(color = "black"),
+    axis.text = element_text(color = "black"),
+    panel.grid = element_blank(),
+    panel.background = element_rect(fill = "white", colour = "white"),
+    plot.background = element_rect(fill = "white", colour = "white"),
+    axis.text.x = element_text(face = "bold")
+  ) + scale_x_discrete(labels = c("1dpi PBS" = "1dpi PBS",
+                                  "1dpi BEVA" = "1dpi beva",
+                                  "4dpi PBS" = "4dpi PBS",
+                                  "4dpi BEVA" = "4dpi beva")); cluster_bars
+
+ggsave("5_cluster_freq.tiff", device = "tiff", units = "cm", width = 15, height = 25,  dpi = 600)
+
+# Create a contingency table of clusters by condition
+# Assuming your conditions are stored in a metadata column
+cluster_by_condition <- table(
+  Cluster = Idents(merged_seurat), 
+  Condition = merged_seurat@meta.data$condition
+)
+
+# View the contingency table
+print(cluster_by_condition)
+
+# Extract the relevant columns for each comparison
+# 1dpi PBS vs 1dpi BEVA
+comparison1 <- cluster_by_condition[, c("1dpi PBS", "1dpi BEVA")]
+# 1dpi PBS vs 4dpi PBS
+comparison2 <- cluster_by_condition[, c("1dpi PBS", "4dpi PBS")]
+# 4dpi PBS vs 4dpi BEVA
+comparison3 <- cluster_by_condition[, c("4dpi PBS", "4dpi BEVA")]
+# 1dpi BEVA vs 4dpi BEVA
+comparison4 <- cluster_by_condition[, c("1dpi BEVA", "4dpi BEVA")]
+
+# Check normality
+shapiro.test(comparison1) # p-val > 0.05 -> we can assume normality
+shapiro.test(comparison2) # p-val > 0.05 -> we can assume normality
+shapiro.test(comparison3) # p-val > 0.05 -> we can assume normality
+
+# Perform chi-squared tests
+test1 <- chisq.test(comparison1); test1 # p-value = 0.283
+test2 <- chisq.test(comparison2); test2 # p-value = 0.01245
+test3 <- chisq.test(comparison3); test3 # p-value = 0.008966
+test4 <- chisq.test(comparison4); test4 # p-value = 0.001028
+
+
+levels_order <- c("1dpi PBS", "1dpi BEVA", "4dpi PBS", "4dpi BEVA")
+sig_annotations <- data.frame(
+  xstart = c("1dpi PBS", "1dpi PBS", "4dpi PBS", "1dpi BEVA"),
+  xend   = c("1dpi BEVA", "4dpi PBS", "4dpi BEVA", "4dpi BEVA"),
+  y      = c(1.01, 1.03, 1.05, 1.07),
+  label  = c("ns", "*", "*", "**"),
+  size   = c(4, 7, 7, 7),
+  position = c(0.01, 0.0025, 0.0025, 0.0025)
+)
+
+cluster_bars_stats <- cluster_bars +
+  geom_segment(
+    data = sig_annotations,
+    aes(x = xstart, xend = xend, y = y, yend = y),
+    inherit.aes = FALSE,
+    size = 0.2
+  ) +
+  geom_text(
+    data = sig_annotations,
+    aes(
+      x = as.numeric(factor(xstart, levels = levels_order)) + 
+        (as.numeric(factor(xend, levels = levels_order)) - as.numeric(factor(xstart, levels = levels_order))) / 2,
+      y = y + position,
+      label = label,
+      size = size
+    ),
+    inherit.aes = FALSE,
+    show.legend = FALSE
+  ) +   scale_x_discrete(labels = c("1dpi PBS" = "1dpi PBS", "1dpi BEVA" = "1dpi beva", "4dpi PBS" = "4dpi PBS", "4dpi BEVA" = "4dpi beva")) +
+  scale_size_identity() +
+  coord_cartesian(ylim = c(0, 1.1))
+  
+library(ggplotify)
+ggarrange(condition_plot, as.ggplot(cluster_bars_stats, scale = 0.9999), labels = "AUTO", widths = c(1.5,1))
+ggsave("5_cluster_Grid.tiff", device = "tiff", units = "cm", width = 37.5, height = 22.5,  dpi = 600)
+
+
+
+# --- DEA ---------------------------------------------------------------------
+merged_seurat <- PrepSCTFindMarkers(merged_seurat)
+
+## Cluster Markers
+
+Idents(merged_seurat) <- "seurat_clusters"
+all_cluster_markers <- FindAllMarkers(
+  merged_seurat,
+  latent.vars = c("orig.ident", "time", "treatment"),
+  min.diff.pct = 0,
+  logfc.threshold = 0,
+  return.thresh = 1,
+  test.use = "MAST",
+  assay = "SCT"
+)
+all_cluster_markers$pct.diff <- all_cluster_markers$pct.1 - all_cluster_markers$pct.2
+
+filtered_cluster_markers <- all_cluster_markers %>%
+  filter(p_val_adj < 0.05) %>%
+  group_by(cluster) %>%
+  arrange(cluster, desc(avg_log2FC))
+
+cluster_markers_dfs <- split(filtered_cluster_markers, filtered_cluster_markers$cluster)
+
+# Create a new workbook
+wb <- createWorkbook()
+# Add each cluster as a separate sheet
+for (cl in names(cluster_markers_dfs)) {
+  addWorksheet(wb, paste0("DEGs_Cluster_", cl))
+  writeData(wb, sheet = paste0("DEGs_Cluster_", cl), cluster_markers_dfs[[cl]])
+}
+# Save the workbook
+saveWorkbook(wb, "hs_integration.xlsx", overwrite = TRUE)
+
+
+top10_clusters <- all_cluster_markers %>%
+  filter(p_val_adj < 0.05 & abs(pct.diff) > 0.3) %>%
+  group_by(cluster) %>%
+  top_n(n = 10, wt = avg_log2FC) %>%
+  pull(gene) %>%
+  unique()
+
+DotPlot(merged_seurat,
+        features = top10_clusters,
+        cols = custom_colors,
+        dot.scale = 10,
+        scale = F, assay = "SCT") + RotatedAxis()
+ggsave("6_top10_cluster_degs.tiff", device = "tiff", units = "cm", width = 30, height = 10,  dpi = 600)
+
+print(DoHeatmap(merged_seurat,features = top10_clusters, group.colors = custom_colors, angle = 0, vjust = 0.5, assay = "SCT"))
+ggsave("6_top10_cluster_degs_heatmap.tiff", device = "tiff", units = "cm", width = 20, height = 10,  dpi = 600)
+
+## Condition DEGS
+# Set identity to experimental condition
+Idents(merged_seurat) <- "condition"
+
+# Define comparison pairs
+comparisons <- list(
+  c("1dpi BEVA", "1dpi PBS"), # Treatment 1dpi
+  c("4dpi BEVA", "4dpi PBS"), # Treatment 4dpi
+  c("4dpi PBS", "1dpi PBS"),  # Timepoint PBS
+  c("4dpi BEVA", "1dpi BEVA") # Timepoint BEVA
+)
+
+# Create comparison names
+comparison_names <- c("Treatment_1dpi", "Treatment_4dpi", "Timepoint_PBS", "Timepoint_BEVA")
+
+# Perform DE analysis and assign names
+condition_degs <- setNames(
+  lapply(comparisons, function(pair) {
+    FindMarkers(
+      object = merged_seurat,
+      ident.1 = pair[1],
+      ident.2 = pair[2],
+      test.use = "MAST",
+      latent.vars = c("orig.ident"),
+      logfc.threshold = 0,
+      min.diff.pct = 0,
+      return.thresh = 1,
+      assay = "SCT"
+    )
+  }),
+  comparison_names
+)
+
+filtered_condition_degs <- lapply(condition_degs, function(df) {
+  df$pct.diff <- df$pct.1 - df$pct.2
+  df$gene <- rownames(df)
+  df[df$p_val_adj < 0.05, ]
+})
+
+wb <- loadWorkbook("hs_integration.xlsx")
+
+for (sheet in names(filtered_condition_degs)) {
+  addWorksheet(wb, sheet)
+  writeData(wb, sheet, filtered_condition_degs[[sheet]], rowNames = FALSE)
+}
+
+saveWorkbook(wb, "hs_integration.xlsx", overwrite = TRUE)
+
+
+top10_genes_list <- lapply(names(filtered_condition_degs), function(comparison_name) {
+  df <- filtered_condition_degs[[comparison_name]]
+  
+  df %>%
+    arrange(desc(avg_log2FC)) %>%
+    head(10) %>%
+    pull(gene)
+}) %>% setNames(names(filtered_condition_degs))
+
+# Treatment_1dpi
+DotPlot(subset(merged_seurat, idents = c("1dpi BEVA", "1dpi PBS")),
+        features = top10_genes_list$Treatment_1dpi, cols = custom_colors, scale = F, dot.scale = 10)  + RotatedAxis()
+ggsave("6_top10_Treatment_1dpi.tiff", device = "tiff", units = "cm", width = 20, height = 12,  dpi = 600)
+
+# Treatment_4dpi
+DotPlot(subset(merged_seurat, idents = c("4dpi BEVA", "4dpi PBS")),
+        features = top10_genes_list$Treatment_4dpi, cols = custom_colors, scale = F, dot.scale = 10)  + RotatedAxis()
+ggsave("6_top10_Treatment_4dpi.tiff", device = "tiff", units = "cm", width = 20, height = 12,  dpi = 600)
+
+# Timepoint_PBS
+DotPlot(subset(merged_seurat, idents = c("4dpi PBS", "1dpi PBS")),
+        features = top10_genes_list$Timepoint_PBS, cols = custom_colors, scale = F, dot.scale = 10)  + RotatedAxis()
+ggsave("6_top10_Timepoint_PBS.tiff", device = "tiff", units = "cm", width = 20, height = 12,  dpi = 600)
+
+# Timepoint_BEVA
+DotPlot(subset(merged_seurat, idents = c("4dpi BEVA", "1dpi BEVA")),
+        features = top10_genes_list$Timepoint_BEVA, cols = custom_colors, scale = F, dot.scale = 10)  + RotatedAxis()
+ggsave("6_top10_Timepoint_BEVA.tiff", device = "tiff", units = "cm", width = 20, height = 12,  dpi = 600)
+
+# VEGFA Receptors
+vegfa_receptors <- c("VEGFA", "NRP1", "NRP2")
+DotPlot(merged_seurat, assay = "SCT", features = vegfa_receptors, scale = F, dot.scale = 10, cols = custom_colors) + RotatedAxis() + scale_x_discrete(labels = vegfa_receptors)
+ggsave("6_vegfa_receptors.tiff", device = "tiff", units = "cm", width = 12, height = 10,  dpi = 600)
+
+# --- GSEA --------------------------------------------------------------------
+all_cluster_markers_dfs <- split(all_cluster_markers, all_cluster_markers$cluster)
+condition_degs <- lapply(condition_degs, function(df) {
+  df$gene <- rownames(df)
+  df
+})
+
+ranks <- c(all_cluster_markers_dfs, condition_degs)
+ranks <- lapply(ranks, function(df) df[, c("gene", "avg_log2FC")])
+ranks <- lapply(ranks, function(df) {
+  df[order(df$avg_log2FC, decreasing = TRUE), ]
+})
+names(ranks) <- c("Cluster_0", "Cluster_1", "Cluster_2", comparison_names)
+
+databases <- c("geneontology_Biological_Process_noRedundant",
+               "pathway_KEGG",
+               "pathway_Reactome",
+               "community-contributed_Hallmark50")
+gsea_results <- list()
+
+# Unified processing
+for (comp_name in names(ranks)) {
+  # Prepare ranked gene list
+  gene_df <- ranks[[comp_name]][, c("gene", "avg_log2FC")]
+  
+  # Run GSEA and capture results
+  gsea_res <- ?WebGestaltR(
+    enrichMethod = "GSEA",
+    organism = "hsapiens",
+    enrichDatabase = databases,
+    interestGene = gene_df,
+    interestGeneType = "genesymbol",
+    outputDirectory = output_folder,
+    projectName = comp_name,
+    isOutput = F,
+    sigMethod = "fdr",
+    fdrThr = 1, 
+    minNum = 5, 
+    maxNum = 2000,
+    kMedoid_k = 10, 
+    setCoverNum = 10
+  )
+  
+  # Store with comparison identifier
+  if (!is.null(gsea_res)) {
+    gsea_results[[comp_name]] <- gsea_res %>% 
+      mutate(Comparison = comp_name)
+  }
+}
+
+clusters <- c("Cluster_0", "Cluster_1", "Cluster_2")
+treatments <- c("Treatment_1dpi", "Treatment_4dpi")
+timepoints <- c("Timepoint_PBS", "Timepoint_BEVA")
+
+
+gsea_df <- map2_dfr(
+  gsea_results,
+  names(gsea_results),
+  ~ mutate(.x, comparison = .y)
+)
+summary(gsea_df)
+# For clusters
+clusters_signif <- gsea_df %>%
+  filter(comparison %in% clusters) %>%
+  group_by(description) %>%
+  filter(any(FDR < 0.05)) %>%
+  ungroup()
+
+# For treatments
+treatments_signif <- gsea_df %>%
+  filter(comparison %in% treatments) %>%
+  group_by(description) %>%
+  filter(any(FDR < 0.05)) %>%
+  ungroup()
+
+# For timepoints
+timepoints_signif <- gsea_df %>%
+  filter(comparison %in% timepoints) %>%
+  group_by(description) %>%
+  filter(any(FDR < 0.05)) %>%
+  ungroup()
+
+
+
+comparison_list <- split(clusters_signif, clusters_signif$comparison)
+treatment_list <- split(treatments_signif, treatments_signif$comparison)
+timepoint_list <- split(timepoints_signif, timepoints_signif$comparison)
+
+gsea_filtered_results <- c(comparison_list, treatment_list, timepoint_list)
+names(gsea_filtered_results) <- paste0("GSEA_", names(gsea_filtered_results))
+wb <- loadWorkbook("hs_integration.xlsx")
+for (sheet in names(gsea_filtered_results)) {
+  addWorksheet(wb, sheet)
+  writeData(wb, sheet = sheet, gsea_filtered_results[[sheet]])
+}
+
+saveWorkbook(wb, "hs_integration.xlsx", overwrite = TRUE)
+
+
+all_degs <- c(cluster_markers_dfs, filtered_condition_degs)
+names(all_degs) <- c("Cluster_0", "Cluster_1", "Cluster_2", comparison_names)
+
+# Iterate over clusters
+leadingEdge_degs <- list()
+for (comparison in names(all_degs)) {
+  degs <- all_degs[[comparison]]
+  gsea <- gsea_filtered_results[[paste0("GSEA_",comparison)]]
+  result <- get_leading_edge_degs(gsea, degs)
+  result$comparison <- comparison
+  leadingEdge_degs[[paste0("leadingEdge_degs_",comparison)]] <- result
+}
+
+wb <- loadWorkbook("hs_integration.xlsx")
+for (sheet in names(leadingEdge_degs)) {
+  addWorksheet(wb, sheet)
+  writeData(wb, sheet = sheet, leadingEdge_degs[[sheet]])
+}
+
+saveWorkbook(wb, "hs_integration.xlsx", overwrite = TRUE)
+
+
+saveRDS(object = merged_seurat, file = "hs_integration.Rds")
+save.image(file = "hs_integration.RData")
