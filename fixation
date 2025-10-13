@@ -1,0 +1,716 @@
+
+# Setup
+## Load Packages
+library(Seurat)
+library(ggplot2)
+library(tidyr)
+library(dplyr)
+library(purrr)
+library(harmony)
+library(findPC)
+library(rrrSingleCellUtils)
+library(clustree)
+library(WebGestaltR)
+library(sctransform)
+library(openxlsx)
+library(writexl)
+library(patchwork)
+library(MAST)
+library(GGally)
+library(cowplot)
+library(UpSetR)
+library(readxl)
+library(ggpubr)
+library(ggplotify)
+library(scales)
+library(RColorBrewer)
+output_folder <- "~/Desktop/fixation"
+
+custom_colors <- c(
+  "steelblue",      # blue
+  "tomato",         # red
+  "goldenrod",      # gold
+  "seagreen",       # green
+  "darkorchid",     # purple
+  "sienna",         # brown
+  "deeppink",       # magenta
+  "dodgerblue",     # light blue
+  "orange",         # orange
+  "darkslategray",  # dark gray/teal
+  "coral",          # coral
+  "mediumseagreen", # medium sea green
+  "slateblue",      # slate blue
+  "tomato3",        # darker tomato red
+  "khaki",          # khaki
+  "orchid",         # orchid
+  "turquoise",      # turquoise
+  "firebrick",      # firebrick red
+  "darkgoldenrod",  # dark goldenrod
+  "cadetblue"       # cadet blue
+)
+custom_colors <- brewer.pal(name = "Set3", n = 12)
+
+## Human alignments
+
+dir <- "~/Documents/Universidade/MGMB/Tese/Analysis/Data/Bevacizumab/fixation/s045-s054-human/raw_count_tables/poisson_corrected"
+setwd(dir)
+
+folder_names <- dir() # get all the folder_names
+sample_names_human <- paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_human", sep="") #create the names of the samples
+barcodes_well_nr <- read.table("~/Documents/Universidade/MGMB/Tese/Analysis/Data/position_of_cells_on_plate.tsv", header=T) # get the matrix with wellID for each barcode
+rownames(barcodes_well_nr) <- barcodes_well_nr$Sequence
+
+for(i in 1:length(folder_names)){
+  expression_matrix <- ReadMtx(mtx = paste(folder_names[i],"/matrix.mtx", sep=""), features = paste(folder_names[i],"/features.tsv", sep=""),cells = paste(folder_names[i],"/barcodes.tsv", sep=""))
+  ercc_genes <- grep("^ERCC-", rownames(expression_matrix), value = TRUE)
+  expression_matrix <- expression_matrix[-(which(rownames(expression_matrix) %in% ercc_genes)),]
+  seurat_object <- CreateSeuratObject(counts = expression_matrix, project=sample_names_human[i])
+  seurat_object <- AddMetaData(seurat_object, barcodes_well_nr[colnames(seurat_object), c("Number", "wellID")], col.name = c("Well_Numb", "Well_ID"))
+  assign(sample_names_human[i], seurat_object)
+}
+
+## Zebrafish alignments
+dir <- "~/Documents/Universidade/MGMB/Tese/Analysis/Data/Bevacizumab/fixation/s045-s054-zebrafish/raw_count_tables/poisson_corrected"
+setwd(dir)
+
+folder_names <- dir() # get all the folder_names
+sample_names_zebrafish <- paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_zebrafish", sep="") #create the names of the samples
+
+for(i in 1:length(folder_names)){
+  expression_matrix <- ReadMtx(mtx = paste(folder_names[i],"/matrix.mtx", sep=""), features = paste(folder_names[i],"/features.tsv", sep=""),cells = paste(folder_names[i],"/barcodes.tsv", sep=""))
+  ercc_genes <- grep("^ERCC-", rownames(expression_matrix), value = TRUE)
+  expression_matrix <- expression_matrix[-(which(rownames(expression_matrix) %in% ercc_genes)),]
+  seurat_object <- CreateSeuratObject(counts = expression_matrix, project=sample_names_zebrafish[i])
+  seurat_object <- AddMetaData(seurat_object, barcodes_well_nr[colnames(seurat_object), c("Number", "wellID")], col.name = c("Well_Numb", "Well_ID"))
+  assign(sample_names_zebrafish[i], seurat_object)
+}
+
+## Check cell identity
+
+data_per_plate <- cbind(
+  paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_human", sep=""),
+  paste(gsub("CHA-VP-", "", gsub("-raw", "", folder_names)), "_zebrafish", sep="")
+)
+
+for(i in 1:nrow(data_per_plate)){
+  print(data_per_plate[i,])
+  cur_humanData <- get(data_per_plate[i,1])
+  cur_zebrafishData <- get(data_per_plate[i,2])
+  cur_cellID <- assign_cell_ident(cur_humanData, cur_zebrafishData)
+  print(table(cur_cellID$cell_ident))
+  cur_humanData <- AddMetaData(cur_humanData, cur_cellID$cell_ident, col.name = "Cell_ID")
+  cur_humanData <- AddMetaData(cur_humanData, cur_cellID$z_h_ratio, col.name = "Z_H_Ratio")
+  cur_humanData <- AddMetaData(cur_humanData, cur_cellID$h_count, col.name = "Human_Gene_Count")
+  cur_humanData <- AddMetaData(cur_humanData, cur_cellID$z_count, col.name = "Zebrafish_Gene_Count")
+  cur_humanData <- AddMetaData(cur_humanData, cur_cellID$count_dif, col.name = "Count_Difference")
+  cur_humanData <- AddMetaData(cur_humanData, cur_cellID$dif_id, col.name = "Difference_Category")
+  
+  cur_zebrafishData <- AddMetaData(cur_zebrafishData, cur_cellID$cell_ident, col.name = "Cell_ID")
+  cur_zebrafishData <- AddMetaData(cur_zebrafishData, cur_cellID$z_h_ratio, col.name = "Z_H_Ratio")
+  cur_zebrafishData <- AddMetaData(cur_zebrafishData, cur_cellID$h_count, col.name = "Human_Gene_Count")
+  cur_zebrafishData <- AddMetaData(cur_zebrafishData, cur_cellID$z_count, col.name = "Zebrafish_Gene_Count")
+  cur_zebrafishData <- AddMetaData(cur_zebrafishData, cur_cellID$count_dif, col.name = "Count_Difference")
+  cur_zebrafishData <- AddMetaData(cur_zebrafishData, cur_cellID$dif_id, col.name = "Difference_Category")
+  
+  if(any(cur_cellID$cell_ident == "human")){
+    cur_humanData <- subset(cur_humanData, subset = Cell_ID == "human") 
+  }
+  if(any(cur_cellID$cell_ident == "zebrafish")){
+    cur_zebrafishData <- subset(cur_zebrafishData, subset = Cell_ID == "zebrafish")
+  }
+  if(all(cur_cellID$cell_ident == "human")){
+    print(paste("No zebrafish cells in sample", data_per_plate[i,2]))
+    cur_zebrafishData <- NA
+  }
+  if(all(cur_cellID$cell_ident == "zebrafish")){
+    print(paste("No human cells in sample", data_per_plate[i,1]))
+    cur_humanData <- NA
+  }
+  assign(data_per_plate[i,1],cur_humanData) 
+  assign(data_per_plate[i,2],cur_zebrafishData) 
+}
+
+sample_names_human <- data_per_plate[,1]
+sample_names_zebrafish <- data_per_plate[,2]
+s054_human <- subset(s054_human, subset = Well_Numb <= 253)
+h_data <- merge(get(sample_names_human[1]), y = mget(sample_names_human[-1]), add.cell.ids = sample_names_human, project = "Human_scRNAseq")
+h_data <- subset(h_data, !(Well_ID %in% c("O21", "O22", "O23", "O24", "P21", "P22", "P23", "P24")))
+
+table(h_data$orig.ident) #make sure all objects were merged 
+
+
+h_data$treatment <- factor(h_data$orig.ident, levels = c("s045_human",
+                                                         "s052_human",
+                                                         "s054_human"),
+                           labels = c("PBS",
+                                      "PBS", 
+                                      "PBS"))
+
+h_data$fixation <- factor(h_data$orig.ident, levels = c("s045_human",
+                                                        "s052_human",
+                                                        "s054_human"),
+                          labels = c("LIVE",
+                                     "ACME",
+                                     "METOH"))
+
+# --- Quality control ---------------------------------------------------------
+setwd(output_folder)
+
+## QC thresholds
+
+h_data$percent.mt <- PercentageFeatureSet(h_data, pattern = "^MT-")
+h_data$percent.ribo <- PercentageFeatureSet(h_data, pattern = "^RP[SL]")
+h_data$novelty <- log10(h_data$nFeature_RNA) / log10(h_data$nCount_RNA)
+
+samples <- SplitObject(h_data, split.by = "orig.ident")
+
+mt_threshold = 20
+nFeature_threshold = 300
+nCount_min = 500
+novelty_threshold = 0.80
+
+
+filtered_samples <- list()
+nCount_max_values <- numeric(length(samples))
+
+sample_names <- names(samples)
+
+
+for (i in seq_along(samples)) {
+  current_sample <- samples[[i]]
+  
+  # Add QC metrics to metadata
+  nCount_max <- quantile(current_sample$nCount_RNA, 0.99)
+  
+  # Save nCount_max with the sample's name
+  nCount_max_values[i] <- nCount_max
+  
+  # Generate and save QC summary
+  qc_summary <- create_qc_summary(
+    seurat_obj = current_sample,
+    mt_threshold = mt_threshold,
+    nFeature_threshold = nFeature_threshold,
+    nCount_min = nCount_min,
+    nCount_max = nCount_max,
+    novelty_threshold = novelty_threshold
+  )
+  write_xlsx(qc_summary, paste0("qc_summary_", sample_names[i], ".xlsx"))
+  
+  # Subset based on QC thresholds
+  filtered_sample <- subset(
+    x = current_sample,
+    subset = (nCount_RNA > nCount_min) & 
+      (nCount_RNA < nCount_max) &
+      (nFeature_RNA > nFeature_threshold) & 
+      (novelty > novelty_threshold) & 
+      (percent.mt < mt_threshold)
+  )
+  
+  # Add filtered sample to the list with the original name
+  filtered_samples[[sample_names[i]]] <- filtered_sample
+}
+
+# Name the nCount_max_values vector
+names(nCount_max_values) <- sample_names
+print(nCount_max_values)
+# nCount_max_values
+# s045_human s052_human s054_human 
+#   8850.542  35852.434  36331.398 
+
+
+filtered_data <- merge(filtered_samples[[1]], y = filtered_samples[-1])
+
+
+h_data$status <- "Before QC"
+filtered_data$status <- "After QC"
+qc_data <- merge(h_data, y = filtered_data, add.cell.ids = c("Before", "After"))
+
+qc_data@meta.data$status <- factor(qc_data@meta.data$status, 
+                                   levels = c("Before QC", "After QC"))
+
+qc_data@meta.data$fixation <- factor(qc_data@meta.data$fixation, 
+                                   levels = c("LIVE", "ACME", "METOH"))
+p1 <- QC_barplots_fixation(qc_data) +
+  scale_y_continuous(limits = c(0, 400), expand = expansion(mult = c(0, 0))) +
+  scale_fill_manual(values = custom_colors[c(4,5,6)]) +
+  theme(strip.background = element_blank(),  # Remove boxes around top labels
+        strip.text = element_text(face = "bold"))
+ggsave("QC_cell_counts.tiff",plot = p1, device = "tiff", units = "cm", width = 12, height = 7, dpi = 600)
+
+QC_vlnplots(qc_data, mt_threshold = mt_threshold,           
+            nFeature_threshold = nFeature_threshold,     
+            nCount_min = nCount_min,             
+            nCount_max = NULL,            
+            novelty_threshold = novelty_threshold)
+ggsave("1_QC_vlnplots.tiff", device = "tiff", units = "cm", width = 25, height = 30, dpi = 600)
+p2 <- QC_vlnplots_fixation(h_data, 
+            mt_threshold = mt_threshold,           
+            nFeature_threshold = nFeature_threshold,     
+            nCount_min = nCount_min,             
+            nCount_max = NULL,            
+            novelty_threshold = novelty_threshold,custom_colors = custom_colors[c(4,5,6)]
+            )
+ggsave("1_QC_vlnplots_fixation.tiff",plot = p2, device = "tiff", units = "cm", width = 30, height = 10, dpi = 600)
+
+
+
+p3 <- QC_scatterplots_fixation(h_data, 
+                nCount_min = nCount_min,
+                nCount_max = NULL,
+                nFeature_threshold = nFeature_threshold)
+ggsave("1_QC_scatterplots.tiff",plot = p3, device = "tiff", units = "cm", width = 18, height = 9, dpi = 600)
+
+df <- read_excel("~/Desktop/metoh_metadata.xlsx")
+
+# Convert columns to numeric if they are not already
+df$nCount_RNA <- as.numeric(df$nCount_RNA)
+df$APC_A <- as.numeric(df$APC_A)
+df$nFeature_RNA <- as.numeric(df$nFeature_RNA)
+df$percent.mt <- as.numeric(df$percent.mt)
+library(ggplot2)
+
+library(ggplot2)
+library(patchwork) # or use cowplot
+
+
+apc_umi <- ggplot(df, aes(x = APC_A, y = nCount_RNA, color = percent.mt)) + 
+  geom_point(alpha = 0.6, size = 0.5) + 
+  theme_bw() +  # Separate plot for each sample
+  scale_colour_gradient(low = "green", high = "red") +
+  scale_x_log10() + 
+  scale_y_log10() + 
+  labs(x = "APC-A", 
+       y = "UMI (#)", 
+       color = "Mitochondrial Ratio (%)") +
+  theme(axis.text.x = element_text(angle = -45, hjust = 0),
+        axis.title = element_text(color = "black"),
+        axis.text = element_text(color = "black"),
+        text = element_text(face = "bold", colour = "black"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold"),
+        strip.background = element_rect(fill = "white", color = "black")) + NoLegend()
+apc_gene <- ggplot(df, aes(x = APC_A, y = nFeature_RNA, color = percent.mt)) + 
+  geom_point(alpha = 0.6, size = 0.5) + 
+  theme_bw() +  # Separate plot for each sample
+  scale_colour_gradient(low = "green", high = "red") +
+  scale_x_log10() + 
+  scale_y_log10() + 
+  labs(x = "APC-A", 
+       y = "Gene (#)", 
+       color = "Mitochondrial Ratio (%)") +
+  theme(axis.text.x = element_text(angle = -45, hjust = 0),
+        axis.title = element_text(color = "black"),
+        axis.text = element_text(color = "black"),
+        text = element_text(face = "bold", colour = "black"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold"),
+        strip.background = element_rect(fill = "white", color = "black")) 
+
+blank <- grid.rect(gp = gpar(col = "white"))
+ggarrange(blank, apc_umi, apc_gene, widths = c(1,1, 1.6), labels = "AUTO", nrow = 1)
+s052_human$percent.mt <- PercentageFeatureSet(s052_human, pattern = "^MT-")
+
+df2 <- read_excel("~/Desktop/INX_CHAVP052 PBS ACME.xlsx")
+df3 <- merge(s052_human@meta.data,df2)
+df3$APC_A <- as.numeric(df3$APC_A)
+df3$nFeature_RNA <- as.numeric(df3$nFeature_RNA)
+df3$percent.mt <- as.numeric(df3$percent.mt)
+
+apc_umi2 <- ggplot(df3, aes(x = APC_A, y = nCount_RNA, color = percent.mt)) + 
+  geom_point(alpha = 0.6, size = 0.5) + 
+  theme_bw() +  # Separate plot for each sample
+  scale_colour_gradient(low = "green", high = "red") +
+  labs(x = "APC-A", 
+       y = "UMI (#)", 
+       color = "Mitochondrial Ratio (%)") +
+  scale_x_log10() + 
+  scale_y_log10() + 
+  theme(axis.text.x = element_text(angle = -45, hjust = 0),
+        axis.title = element_text(color = "black"),
+        axis.text = element_text(color = "black"),
+        text = element_text(face = "bold", colour = "black"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold"),
+        strip.background = element_rect(fill = "white", color = "black")) + NoLegend()
+apc_gene2 <- ggplot(df3, aes(x = APC_A, y = nFeature_RNA, color = percent.mt)) + 
+  geom_point(alpha = 0.6, size = 0.5) + 
+  theme_bw() +  # Separate plot for each sample
+  scale_colour_gradient(low = "green", high = "red") +
+  scale_x_log10() + 
+  scale_y_log10() + 
+  labs(x = "APC-A", 
+       y = "Gene (#)", 
+       color = "Mitochondrial Ratio (%)") +
+  theme(axis.text.x = element_text(angle = -45, hjust = 0),
+        axis.title = element_text(color = "black"),
+        axis.text = element_text(color = "black"),
+        text = element_text(face = "bold", colour = "black"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold"),
+        strip.background = element_rect(fill = "white", color = "black")) 
+
+blank <- grid.rect(gp = gpar(col = "white"))
+ggarrange(blank, apc_umi, apc_gene,
+          blank, apc_umi2, apc_gene2,
+          widths = c(1,1, 1.7), labels = "AUTO", nrow = 2, ncol = 3)
+
+
+ggsave("1_QC_scatterplots_apc.png", device = "png", units = "cm", width = 25, height = 12, dpi = 600)
+
+# Suppose p1, p2, p3 are your ggplot objects
+# Define the layout matrix
+library(ggpubr)
+a <- ggarrange(
+  p1, p3,
+  labels = c("A", "C"),
+  ncol = 1, nrow = 2
+)
+b <- ggarrange(
+  p2,
+  labels = "B",
+  ncol = 1, nrow = 1)
+ggarrange(a, b)
+ggsave("1_QC_Grid.tiff", device = "tiff", units = "cm", width = 30, height = 20, dpi = 600)
+
+filtered_joint_data <- JoinLayers(filtered_data)
+counts <- GetAssayData(filtered_joint_data, layer = "counts")
+keep_genes <- rowSums(counts > 0) >= 3
+filtered_data <- subset(filtered_data, features = names(keep_genes[keep_genes]))
+
+# --- Before regression -------------------------------------------------------
+
+## Cell cycle scoring
+
+# Normalize the counts
+data_phase <- NormalizeData(filtered_data)
+
+# Load cell cycle markers
+cc.genes <- Seurat::cc.genes
+s.genes <- cc.genes$s.genes
+g2m.genes <- cc.genes$g2m.genes
+
+data_phase <- CellCycleScoring(data_phase, 
+                               g2m.features = g2m.genes, 
+                               s.features = s.genes)
+
+# Identify the most variable genes
+data_phase <- FindVariableFeatures(data_phase, 
+                                   selection.method = "vst",
+                                   nfeatures = 2000, 
+                                   verbose = FALSE)
+
+# Scale the counts
+data_phase <- ScaleData(data_phase)
+
+# Perform PCA
+data_phase <- RunPCA(data_phase)
+
+# Plot the PCA colored by cell cycle phase
+DimPlot(data_phase,
+        reduction = "pca",
+        group.by= "Phase",
+        split.by = "Phase", cols = custom_colors) + 
+  ggtitle(NULL)
+ggsave("2_pca_phase_split.tiff", device = "tiff", units = "cm", width = 30, height = 10,  dpi = 600)
+FeaturePlot(data_phase, features = c("nCount_RNA", "G2M.Score" ), blend = T)
+DimPlot(data_phase,
+        reduction = "pca",
+        group.by= "Phase", cols = custom_colors, pt.size = 0.8) + 
+  ggtitle(NULL)
+ggsave("2_pca_phase.tiff", device = "tiff", units = "cm", width = 12, height = 10,  dpi = 600)
+
+DimPlot(data_phase,
+        reduction = "pca",
+        group.by= "Phase", split.by = "fixation", cols = custom_colors) + 
+  ggtitle(NULL)
+ggsave("2_pca_phase_fixation.tiff", device = "tiff", units = "cm", width = 30, height = 10,  dpi = 600)
+
+## Mitochondrial Ratio Quartils
+# Calculate quartiles of mitochondrial ratio
+mt_quartiles <- cut(data_phase$percent.mt, 
+                    breaks = quantile(data_phase$percent.mt, probs = seq(0, 1, 0.25), na.rm = TRUE), 
+                    labels = c("Q1", "Q2", "Q3", "Q4"), 
+                    include.lowest = TRUE)
+
+# Add quartile information to metadata
+data_phase$mt_quartile <- mt_quartiles
+
+# Plot PCA colored by mitochondrial quartiles
+DimPlot(data_phase, 
+        reduction = "pca", 
+        group.by = "mt_quartile",
+        split.by = "mt_quartile", cols = custom_colors) +
+  ggtitle(NULL)
+ggsave("2_pca_mt_split.tiff", device = "tiff", units = "cm", width = 40, height = 10,  dpi = 600)
+
+DimPlot(data_phase, 
+        reduction = "pca", 
+        group.by = "mt_quartile", cols = custom_colors) + 
+  ggtitle(NULL)
+ggsave("2_pca_mt.tiff", device = "tiff", units = "cm", width = 12, height = 10,  dpi = 600)
+
+
+DimPlot(data_phase, 
+        reduction = "pca", 
+        group.by = "mt_quartile", split.by = "fixation", cols = custom_colors) + 
+  ggtitle(NULL)
+ggsave("2_pca_mt_fixation.tiff", device = "tiff", units = "cm", width = 30, height = 10,  dpi = 600)
+
+# --- Normalization and Integration -------------------------------------------
+
+# Split seurat object by condition and perform cell cycle scoring and SCT on all samples
+split_data <- SplitObject(filtered_data, split.by = "orig.ident")
+
+for (i in 1:length(split_data)) {
+  split_data[[i]] <- NormalizeData(split_data[[i]], verbose = TRUE)
+  split_data[[i]] <- CellCycleScoring(split_data[[i]], g2m.features = g2m.genes, s.features = s.genes)
+  split_data[[i]]$CC.Difference <- split_data[[i]]$S.Score - split_data[[i]]$G2M.Score
+  split_data[[i]] <- SCTransform(split_data[[i]],
+                                 vars.to.regress = c("percent.mt", "CC.Difference"),
+                                 seed.use = 1,
+                                 method="glmGamPoi",
+                                 vst.flavor = "v2",
+                                 return.only.var.genes = F)
+}
+
+# Find integration features
+features <- SelectIntegrationFeatures(object.list = split_data, nfeatures = 3000)
+
+# Merge the data
+merged_seurat <- merge(split_data[[1]], split_data[2:length(split_data)], )
+VariableFeatures(merged_seurat) <- features
+# Run PCS
+merged_seurat <- RunPCA(merged_seurat, assay = "SCT")
+
+# Check elbow plot
+ElbowPlot(merged_seurat, ndims = 50, reduction = "pca")  
+ggsave("3_elbowplot.tiff", device = "tiff", units = "cm", width = 20, height = 10,  dpi = 600)
+
+elbow_plot(merged_seurat, "pca")
+ggsave("3_elbowplot_stats.tiff", device = "tiff", units = "cm", width = 25, height = 15,  dpi = 600)
+
+findPC(sdev = merged_seurat[["pca"]]@stdev, method = "all", figure = T, number = c(20, 30, 40, 50))
+ggsave("3_elbowplot_findPC.tiff", device = "tiff", units = "cm", width = 25, height = 15,  dpi = 600)
+
+# Run Harmony integration
+merged_seurat <- RunHarmony(merged_seurat, 
+                            group.by.vars = c("orig.ident", "fixation"),
+                            reduction.use = "pca",       
+                            assay.use = "SCT",           
+                            project.dim = TRUE)          
+
+# Visualize loadings
+VizDimLoadings(merged_seurat, dims = 1:20, reduction = "pca", balanced = TRUE, ncol = 5)
+ggsave("3_PCA_loadings.tiff", device = "tiff", units = "cm", width = 50, height = 50,  dpi = 600)
+
+# --- UMAP and Clustering ------------------------------------------------
+
+red = "harmony"
+ndims = 20
+resolutions <- seq(0.1, 1.5, 0.1)
+
+merged_seurat <- RunUMAP(merged_seurat, reduction = red, dims = 1:ndims)
+merged_seurat <- RunTSNE(merged_seurat, reduction = red, dims = 1:ndims)
+merged_seurat <- FindNeighbors(merged_seurat, reduction = red, dims = 1:ndims)
+
+for (res in resolutions) {
+  merged_seurat <- FindClusters(merged_seurat, resolution = res, verbose = FALSE)
+}
+
+plot_list <- list()
+for (res in resolutions) {
+  # Get the appropriate column name that stores the clustering results
+  res_col <- paste0("SCT_snn_res.", res)
+  
+  # Create the plot
+  p <- DimPlot(merged_seurat, 
+               reduction = "umap", 
+               group.by = res_col, 
+               label = TRUE,
+               cols = custom_colors) +
+    ggtitle(paste0("Resolution: ", res, 
+                   " (", length(unique(merged_seurat@meta.data[[res_col]])), " clusters)"))
+  
+  plot_list[[as.character(res)]] <- p
+}
+combined_plot <- wrap_plots(plot_list, ncol = 5)
+combined_plot
+ggsave("4_clustering_resolutions.tiff", device = "tiff", units = "cm", width = 40, height = 30, dpi = 600)
+
+clustree(merged_seurat, prefix = "SCT_snn_res.")
+ggsave("4_clustree_resolutions.tiff", device = "tiff", units = "cm", width = 15, height = 28 , dpi = 600)
+
+merged_seurat <- FindClusters(merged_seurat, resolution = 0.5)
+
+
+merged_seurat$fixation <- factor(x = merged_seurat$fixation, levels = c("LIVE", "ACME", "METOH"))
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "orig.ident", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_orig.tiff", device = "tiff", units = "cm", width = 15, height = 10 , dpi = 600)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_clusters.tiff", device = "tiff", units = "cm", width = 12, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "harmony", group.by = "seurat_clusters", cols = custom_colors, dims = c(1,2)) + ggtitle(NULL)
+ggsave("4_pc_clusters_1_2.tiff", device = "tiff", units = "cm", width = 20, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "harmony", group.by = "seurat_clusters", cols = custom_colors, dims = c(2,3)) + ggtitle(NULL)
+ggsave("4_pc_clusters_2_3.tiff", device = "tiff", units = "cm", width = 20, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "harmony", group.by = "seurat_clusters", cols = custom_colors, dims = c(1,3)) + ggtitle(NULL)
+ggsave("4_pc_clusters_1_3.tiff", device = "tiff", units = "cm", width = 20, height = 10, dpi = 600)
+
+umap_fixation <- DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", split.by = "fixation", cols = custom_colors, ncol = 3) + ggtitle(NULL)
+ggsave("4_umap_clusters_fixation.tiff",plot = umap_fixation, device = "tiff", units = "cm", width = 30, height = 10, dpi = 600)
+
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", split.by = "orig.ident", cols = custom_colors) + ggtitle(NULL) + theme_()
+ggsave("4_umap_clusters_orig.tiff", device = "tiff", units = "cm", width = 30, height = 10, dpi = 600)
+
+DimPlot(merged_seurat, reduction = "umap", group.by = "seurat_clusters", split.by = "Phase", cols = custom_colors) + ggtitle(NULL)
+ggsave("4_umap_clusters_phase.tiff", device = "tiff", units = "cm", width = 30, height = 10, dpi = 600)
+
+# Cluster Frequencies ---------------------------------------------------------
+
+new_clusters <- data.frame(table(merged_seurat$seurat_clusters, merged_seurat$fixation))
+colnames(new_clusters) <- c("Cluster","Fixation", "Frequency")
+new_clusters <- new_clusters %>%
+  group_by(Fixation) %>%
+  mutate(Proportion = Frequency / sum(Frequency))
+
+cluster_bars <- ggplot(new_clusters, aes(fill = Cluster, y = Frequency, x = Fixation)) + 
+  geom_bar(position = "fill", stat = "identity") +
+  geom_text(
+    aes(label = percent(Proportion, accuracy = 0.1)),
+    position = position_fill(vjust = 0.5),
+    size = 4,
+    color = "white", fontface = "bold"
+    
+  ) +
+  scale_fill_manual(values = custom_colors, name = "Cluster") +
+  scale_y_continuous(
+    labels = percent_format(accuracy = 1),
+    n.breaks = 2,
+    expand = expansion(mult = c(0, 0))
+  ) +
+  labs(
+    x = NULL,
+    y = "Proportion of Cells"
+  ) +
+  theme_classic2() +
+    theme(
+      legend.position = "right",
+      text = element_text(color = "black", face = "bold"),
+      axis.text = element_text(color = "black", face = "bold"),
+      panel.grid = element_blank(),
+      panel.background = element_rect(fill = "white", colour = "white"),
+      plot.background = element_rect(fill = "white", colour = "white")
+    ); cluster_bars
+
+ggtheme_classic2()ggsave("5_cluster_freq.tiff",plot = cluster_bars, device = "tiff", units = "cm", width = 15, height = 25,  dpi = 600)
+
+# Create a contingency table of clusters by condition
+# Assuming your conditions are stored in a metadata column
+cluster_by_fixation <- table(
+  Cluster = Idents(merged_seurat), 
+  fixation = merged_seurat@meta.data$fixation
+)
+
+# View the contingency table
+print(cluster_by_fixation)
+
+# Extract the relevant columns for each comparison
+#LIVE VS ACME
+comparison1 <- cluster_by_fixation[, c("LIVE", "ACME")]
+#LIVE VS METOH
+comparison2 <- cluster_by_fixation[, c("LIVE", "METOH")]
+#ACME VS METOH
+comparison3 <- cluster_by_fixation[, c("ACME", "METOH")]
+
+# Check normality
+shapiro.test(comparison1) # p-val > 0.05 -> we can assume normality
+shapiro.test(comparison2) # p-val > 0.05 -> we can assume normality
+shapiro.test(comparison3) # p-val > 0.05 -> we can assume normality
+
+# Perform chi-squared tests
+test1 <- chisq.test(comparison1); test1 # p-value = 6.613e-09
+test2 <- chisq.test(comparison2); test2 # p-value = 0.08318
+test3 <- chisq.test(comparison3); test3 # p-value = 0.004626
+test3.2 <- fisher.test(comparison3);test3.2 # p-value = 0.007962
+
+
+
+
+
+levels_order <- c("LIVE", "ACME", "METOH")
+sig_annotations <- data.frame(
+  xstart = c("LIVE", "LIVE", "ACME"),
+  xend   = c("ACME", "METOH", "METOH"),
+  y      = c(1.025, 1.045, 1.065),
+  label  = c("****", "ns", "**"),
+  size   = c(5, 3, 5),
+  position = c(0.005, 0.01, 0.005)
+)
+
+cluster_bars_stats <- cluster_bars +
+  geom_segment(
+    data = sig_annotations,
+    aes(x = xstart, xend = xend, y = y, yend = y),
+    inherit.aes = FALSE,
+    size = 0.4
+  ) +
+  geom_text(
+    data = sig_annotations,
+    aes(
+      x = as.numeric(factor(xstart, levels = levels_order)) + 
+        (as.numeric(factor(xend, levels = levels_order)) - as.numeric(factor(xstart, levels = levels_order))) / 2,
+      y = y + position,
+      label = label,
+      size = size
+    ),
+    inherit.aes = FALSE,
+    fontface = "bold",
+    show.legend = FALSE
+  ) +
+  scale_size_identity() +
+  coord_cartesian(ylim = c(0, 1.10))
+
+ggarrange(condition_plot, cluster_bars_stats, labels = "AUTO", widths = c(1.5,1))
+
+ggarrange(
+  umap_fixation, cluster_bars_stats,
+  labels = c("A", "B"),
+  ncol = 2, nrow = 1
+)
+ggsave("5_clusters_fixation.tiff", device = "tiff", units = "cm", width = 20, height = 30, dpi = 600)
+
+
+
+# Calculate average normalized expression by method
+avg_expr <- AverageExpression(
+  merged_seurat, 
+  group.by = "fixation", 
+  slot = "data"
+)$RNA
+
+# Filter genes expressed at least in one condition
+avg_expr <- avg_expr[rowSums(avg_expr) > 0, ]
+
+# Conversion to dataframe
+avg_expr_df <- as.data.frame(avg_expr)
+
+correlation <- ggpairs(
+  avg_expr_df,
+  upper = list(continuous = wrap("cor", size = 3, colour = "black")),  # <- correlação preta
+  lower = list(continuous = wrap("points", alpha = 1, size = 0.1)),
+  diag = list(continuous = wrap("densityDiag"))
+) + theme_bw() +
+  theme(
+    panel.grid = element_blank(),
+    strip.background = element_rect(fill = "white", color = "black", size = 0.8)
+  )
+ggsave("5_fixation_correlation.tiff",correlation, device = "tiff", units = "cm", width = 10, height = 10,  dpi = 600)
