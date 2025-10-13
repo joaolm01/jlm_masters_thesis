@@ -1,0 +1,219 @@
+load("~/Desktop/RESULTS/tams1dpi/tams1dpi.RData")
+custom_colors <- brewer.pal(name = "Set3", n = 12)
+hs1dpi_colors <- brewer.pal(name = "Set3", n = 12)[c(4,5,6,10)]
+tams1dpi_colors <- brewer.pal(name = "Set2", n = 8)[c(1,4,8)]
+tams_1dpi <- merged_seurat
+qc_data_tams <- qc_data
+
+qc_data_tams$orig.ident <- recode(qc_data_tams$orig.ident,
+                             "s023_zebrafish_dsred"    = "s023_zf_pbs",
+                             "s023_zebrafish_unbiased" = "s023_zf_pbs",
+                             "s025_zebrafish"          = "s025_zf_pbs",
+                             "s026_zebrafish"          = "s026_zf_pbs",
+                             "s027_zebrafish"          = "s027_zf_beva",
+                             "s028_zebrafish"          = "s028_zf_beva",
+                             "s029_zebrafish"          = "s029_zf_pbs",
+                             "s030_zebrafish"          = "s030_zf_pbs",
+                             "s031_zebrafish"          = "s031_zf_beva",
+                             "s032_zebrafish"          = "s032_zf_beva"
+)
+tams_violin <- QC_vlnplots_zf(qc_data_tams, 
+               mt_threshold = mt_threshold,           
+               nFeature_threshold = nFeature_threshold,     
+               nCount_min = nCount_min,             
+               nCount_max = NA,            
+               novelty_threshold = novelty_threshold,
+               custom_colors = custom_colors[c(-1,-2,-3)])
+
+
+p5 <- VlnPlot(qc_data_tams, group.by = "orig.ident", split.by = "status",
+              features = "percent.ribo", fill.by = "orig.ident") &
+  theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10))  &
+  xlab(NULL) & ylab("Ribosomal Ratio (%)")  & NoLegend() & scale_fill_manual(values = custom_colors[c(-1,-2,-3)]) & ggtitle("Ribosomal Ratio")
+
+p6 <- VlnPlot(qc_data_tams, group.by = "orig.ident", split.by = "status",
+              features = "percent.hb", fill.by = "orig.ident") &
+  theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10))  &
+  xlab(NULL) & ylab("Hemoglobin Ratio (%)")  & scale_fill_manual(values = custom_colors[c(-1,-2,-3)]) & ggtitle("Hemoglobin Ratio")
+
+rb.hb.plots <- wrap_plots(p5, p6, ncol = 2)
+
+load("~/Desktop/RESULTS/hs1dpi/hs1dpi.RData")
+
+hs_1dpi <- merged_seurat
+qc_data_hs <- qc_data
+qc_data_hs$orig.ident <- recode(qc_data_hs$orig.ident,
+                                  "s045_human" = "s045_h_pbs",
+                                  "s047_human" = "s047_h_beva"
+                                )
+hs_violin <- QC_vlnplots(qc_data_hs, 
+                              mt_threshold = mt_threshold,           
+                              nFeature_threshold = nFeature_threshold,     
+                              nCount_min = nCount_min,             
+                              nCount_max = NA,            
+                              novelty_threshold = novelty_threshold,
+                              custom_colors = custom_colors[c(-1,-2,-3)])
+
+fig6 <- ggarrange(NULL,
+          ggarrange(hs_violin, tams_violin, widths = c(0.8,2),
+                    labels = c("B", "C")),
+          nrow = 2,
+          heights = c(1.5,2),
+          labels = c("A", ""))
+
+ggsave("fig6.tiff", plot = fig6, device = "tiff", units = "cm", width = 36, height = 25, dpi = 600, bg = "white")
+
+rb.plot2 <- VlnPlot(qc_data_hs, group.by = "orig.ident", split.by = "status",
+              features = "percent.ribo", fill.by = "orig.ident") &
+  theme(text = element_text(size = 10), axis.text.x = element_text(size = 10), axis.text.y = element_text(size = 10)) &
+  xlab(NULL) & ylab("Ribosomal Ratio (%)") & scale_fill_manual(values = custom_colors[c(-1,-2,-3)]) & ggtitle("Ribosomal Ratio")
+
+fig6s <- ggarrange(rb.plot2 + NoLegend(), rb.hb.plots, ncol = 2, widths = c(0.2,1), labels = c("A", "B"))
+ggsave("fig6s.tiff", plot = fig6s, device = "tiff", units = "cm", width = 36, height = 10, dpi = 600, bg = "white")
+
+# Create a new label column
+hs_1dpi$cluster_labels <- recode(as.character(hs_1dpi$seurat_clusters),
+                                 `0` = "A", `1` = "B", `2` = "C", `3` = "D")
+
+# Plot using new labels
+hs_umap <- DimPlot(hs_1dpi,
+                   reduction = "umap",
+                   group.by = "cluster_labels",
+                   cols = hs1dpi_colors,
+                   pt.size = 1,
+                   alpha = 0.8) +
+  ggtitle("Hs578T 1dpi") + 
+  theme_pubr(legend = "right") + 
+  theme(
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold"),
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 10)  # Center and bold title
+  )
+
+
+tams_umap <- DimPlot(tams_1dpi,
+                     reduction = "umap",
+                     group.by = "seurat_clusters",
+                     cols = tams1dpi_colors,
+                     pt.size = 1,
+                     alpha = 0.8) +
+  ggtitle("TAMs 1dpi") +
+  theme_pubr(legend = "right") +
+  theme(
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold"),
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 10)  # Center and bold title
+  )
+
+fig7 <- ggarrange(hs_umap,tams_umap, labels = c("A", "B"))
+ggsave("fig7.tiff", plot = fig7, device = "tiff", units = "cm", width = 25, height = 10, dpi = 600, bg = "white")
+
+
+
+cellchat_pbs <- readRDS("~/Desktop/RESULTS/CellChat/cellchat_pbs/cellchat_pbs.rds")
+cellchat_beva <- readRDS("~/Desktop/RESULTS/CellChat/cellchat_beva/cellchat_beva.rds")
+
+
+
+cellchat_pbs <- updateClusterLabels(
+  cellchat_pbs,
+  old.cluster.name = c("HsA", "HsB", "HsC", "HsD", "Mac0", "Mac1", "Mac2"),
+  new.cluster.name = c("Hs578T_A", "Hs578T_B", "Hs578T_C", "Hs578T_D", "TAMs_0", "TAMs_1", "TAMs_2"),
+  new.order = NULL,
+  new.cluster.metaname = "ident2"
+)
+
+cellchat_beva<- updateClusterLabels(
+  cellchat_beva,
+  old.cluster.name = c("HsA", "HsB", "HsC", "HsD", "Mac0", "Mac1", "Mac2"),
+  new.cluster.name = c("Hs578T_A", "Hs578T_B", "Hs578T_C", "Hs578T_D", "TAMs_0", "TAMs_1", "TAMs_2"),
+  new.order = NULL,
+  new.cluster.metaname = "ident2"
+)
+object.list <- list(PBS = cellchat_pbs, beva = cellchat_beva)
+cellchat_diff <- mergeCellChat(object.list, 
+                          add.names = names(object.list),cell.prefix = T)
+
+count_ht <- netVisual_heatmap(cellchat_diff, cluster.rows = F, cluster.cols = F,color.use = c(hs1dpi_colors, tams1dpi_colors), color.heatmap = c("#4F91C3","#E25858"))
+weight_ht <- netVisual_heatmap(cellchat_diff, cluster.rows = F, cluster.cols = F,slot.name = "netP", color.use = c(hs1dpi_colors, tams1dpi_colors), color.heatmap = c("white","#E25858"), measure = "weight")
+
+fig8 <- ggarrange(as.ggplot(count_ht), as.ggplot(weight_ht), labels = c("A", "B"))
+ggsave("fig8.tiff", plot = fig8, device = "tiff", units = "cm", width = 20, height = 9, dpi = 600, bg = "white")
+
+
+
+theme_clean <- theme(
+  panel.grid = element_blank(),                  # remove grid
+  panel.border = element_blank(),                # remove caixa ao redor
+  axis.line = element_line(color = "black"),     # mantém eixos
+  axis.ticks = element_line(color = "black"),    
+  axis.title = element_blank(),                  # remove títulos
+  axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
+  axis.text.y = element_text(color = "black"),
+  strip.background = element_blank(),            # remove fundo dos facet headers
+  strip.text = element_text(face = "bold")
+)
+
+netVisual_bubble(cellchat_diff, sources.use = c(1:4), targets.use = c(5:7),  comparison = c(1, 2), angle.x = 45, line.on = T, grid.on = F, color.text = c("steelblue", "tomato") ) + theme_clean
+
+theme_clean <- theme(
+  panel.grid = element_blank(),                  # remove grid
+  panel.border = element_blank(),                # remove caixa ao redor
+  axis.line = element_line(color = "black"),     # mantém eixos
+  axis.ticks = element_line(color = "black"),    
+  axis.title = element_blank(),                  # remove títulos
+  axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
+  axis.text.y = element_text(color = "black"),
+  strip.background = element_blank(),            # remove fundo dos facet headers
+  strip.text = element_text(face = "bold")
+) + scale_colour_gradient2(low = "#4F91C3", mid = "white", high = "#E25858", midpoint = 0)
+
+hs_to_tam <- netVisual_bubble(cellchat_diff, title.name = "Hs578T → TAMs",sources.use = c(1:4), targets.use = c(5:7),  comparison = c(1, 2), angle.x = 45, line.on = T, grid.on = F, color.text = c("steelblue", "tomato"), thresh = 0.05) + theme_clean
+tam_to_hs <- netVisual_bubble(cellchat_diff, title.name = "TAMs → Hs578T", sources.use = c(5:7), targets.use = c(1:4),  comparison = c(1, 2), angle.x = 45, line.on = T, grid.on = F, color.text = c("steelblue", "tomato"), thresh = 0.05) + theme_clean
+
+
+
+library(patchwork)
+
+fig9 <- (hs_to_tam / tam_to_hs) + plot_layout(guides = "collect", heights = c(16,11)) +
+  plot_annotation(tag_levels = "A") &
+  theme(plot.tag = element_text(face = "bold"))
+ggsave("fig9.tiff", plot = fig9, device = "tiff", units = "cm", width = 22.5, height = 22, dpi = 600, bg = "white")
+
+
+
+top10_genes_list
+DotPlot(merged)
+
+dotplot_osteoclast_markers <- c(
+  "ctsk",       # Core resorption protease
+  "acp5a",      # TRAP enzyme
+  "clcn7",      # Acidification channel
+  "sdc4",       # Fusion and cytoskeleton
+  "tnfrsf11a",  # RANK receptor
+  "plekhm1"     # Vesicle trafficking
+)
+
+
+sfig4 <- DotPlot(
+  tams_1dpi,
+  assay = "SCT",
+  group.by = "seurat_clusters", scale.by = "size",
+  features = dotplot_osteoclast_markers,
+  scale = FALSE, dot.scale = 12,
+  cols = c("gray95", "#E25858")
+) +
+  coord_flip(); dot
+ggsave("sfig4.tiff", plot = sfig4, device = "tiff", units = "cm", width = 15, height = 15, dpi = 600, bg = "white")
+quartz()
+DotPlot(
+  hs_1dpi,
+  assay = "SCT",
+  group.by = "treatment", scale.by = "size",
+  features = c("TNFSF11", "IL6", "TNF", "IL1B", "IL17A", "CSF1", "VEGFA", 
+               "SOSTDC1", "COL1A1", "COL1A2", "COL6A1", "COL6A2", 
+               "FN1", "THBS1"),
+  scale = FALSE, dot.scale = 12,
+  cols = c("gray95", "#E25858")
+)+
+  coord_flip()
